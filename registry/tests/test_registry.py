@@ -300,3 +300,90 @@ def test_expired_registration_challenges_are_purged():
             tokens = [c.challenge for c in db.query(RegistrationChallengeModel).all()]
             assert "expired-token" not in tokens
             assert resp.json()["challenge"] in tokens
+
+
+def test_admin_tier_auth_and_timestamp_freshness(monkeypatch: pytest.MonkeyPatch):
+    from rctyping_registry.config import registry_settings
+
+    with _test_client() as client:
+        priv, pub = generate_keypair()
+        issuer_id = calculate_key_id(pub)
+        chal = client.post("/v1/issuers/challenge").json()["challenge"]
+        sig = b64url_encode(priv.sign(chal.encode("utf-8")))
+        assert (
+            client.post(
+                "/v1/issuers",
+                json={"public_key": public_key_to_b64url(pub), "challenge": chal, "signature": sig},
+            ).status_code
+            == 200
+        )
+
+        # Unconfigured admin token returns 503
+        monkeypatch.setattr(registry_settings, "admin_token", None)
+        assert (
+            client.post(
+                f"/v1/admin/issuers/{issuer_id}/tier?tier=verified",
+                headers={"X-Admin-Token": "dev-admin-secret"},
+            ).status_code
+            == 503
+        )
+
+        # Configured admin token: wrong token -> 403, valid token -> 200
+        monkeypatch.setattr(registry_settings, "admin_token", "real-secret-token")
+        assert (
+            client.post(
+                f"/v1/admin/issuers/{issuer_id}/tier?tier=verified",
+                headers={"X-Admin-Token": "wrong"},
+            ).status_code
+            == 403
+        )
+        ok_resp = client.post(
+            f"/v1/admin/issuers/{issuer_id}/tier?tier=official",
+            headers={"X-Admin-Token": "real-secret-token"},
+        )
+        assert ok_resp.status_code == 200
+        assert ok_resp.json()["trust_tier"] == "official"
+
+        # Stale X-Timestamp is rejected with 401
+        old_ts = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=10)).isoformat()
+        payload = CertificatePayload(
+            version=1,
+            cert_id=str(uuid.uuid4()),
+            issued_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            subject="Stale Timestamp",
+            category="prose",
+            language=None,
+            passage_id="prose-001",
+            passage_sha256="00" * 32,
+            metrics=Metrics(
+                net_wpm=80.0,
+                raw_wpm=82.0,
+                accuracy=0.98,
+                consistency=0.9,
+                duration_ms=20000,
+                chars_total=150,
+                chars_correct=147,
+                chars_incorrect=3,
+            ),
+            keystroke_log_sha256="11" * 32,
+            integrity="clean",
+            assurance="heuristic-checked",
+            nonce="22" * 16,
+            issuer_id=issuer_id,
+            alg="Ed25519",
+        )
+        env = sign_certificate(payload, priv)
+        body_bytes = canonical_json_dumps(env.model_dump())
+        body_hash = hashlib.sha256(body_bytes).hexdigest()
+        req_sig = b64url_encode(priv.sign(f"{issuer_id}:{old_ts}:{body_hash}".encode("utf-8")))
+        stale_resp = client.post(
+            "/v1/certificates",
+            content=body_bytes,
+            headers={
+                "X-Issuer-Id": issuer_id,
+                "X-Timestamp": old_ts,
+                "X-Signature": req_sig,
+                "Content-Type": "application/json",
+            },
+        )
+        assert stale_resp.status_code == 401

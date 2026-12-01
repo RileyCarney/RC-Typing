@@ -15,6 +15,8 @@ from rctyping_app.config import settings
 from rctyping_app.core.keystore import KeyStore
 from rctyping_common.canonical import canonical_json_dumps
 from rctyping_common.certificate import (
+    b64url_decode,
+    public_key_from_b64url,
     public_key_from_pem,
     verify_certificate_envelope,
 )
@@ -107,6 +109,22 @@ def cmd_verify(args: argparse.Namespace) -> None:
                 head: dict[str, Any] = reg_data.get("signed_tree_head") or {}
                 if not proof or not head:
                     print("[!] Registry response missing inclusion proof or signed tree head.", file=sys.stderr)
+                    sys.exit(2)
+
+                info_resp = httpx.get(f"{reg_url.rstrip('/')}/.well-known/rctyping-registry.json", timeout=5.0)
+                if info_resp.status_code != 200:
+                    print("[!] Could not fetch registry public key metadata.", file=sys.stderr)
+                    sys.exit(2)
+                reg_pub_b64 = info_resp.json().get("registry_public_key_b64", "")
+                if not reg_pub_b64:
+                    print("[!] Registry metadata missing public key.", file=sys.stderr)
+                    sys.exit(2)
+                try:
+                    reg_pub = public_key_from_b64url(reg_pub_b64)
+                    head_canonical = f"{head['tree_size']}:{head['root_hash']}:{head['timestamp']}".encode("utf-8")
+                    reg_pub.verify(b64url_decode(head["signature"]), head_canonical)
+                except Exception:
+                    print("[!] Registry signed tree head signature is INVALID.", file=sys.stderr)
                     sys.exit(2)
 
                 inc_valid = verify_inclusion_proof(

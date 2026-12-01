@@ -50,8 +50,8 @@ def compute_metrics(
         )
 
     # Determine duration (floor at 1ms only to prevent division by zero; no artificial WPM cap)
-    first_t = keydown_events[0].t_ms
-    last_t = keydown_events[-1].t_ms
+    first_t = min(e.t_ms for e in keydown_events)
+    last_t = max(e.t_ms for e in keydown_events)
     client_duration = max(1, last_t - first_t)
 
     # Clamp client duration if skew is unreasonable (never shrink below keystroke span)

@@ -52,6 +52,19 @@ def get_registry_keystore() -> RegistryKeyStore:
     return registry_keystore
 
 
+def _verify_request_timestamp(x_timestamp: str, max_skew_seconds: int = 300) -> None:
+    """Verify X-Timestamp is valid ISO 8601 and within max_skew_seconds of current UTC time."""
+    try:
+        ts = datetime.datetime.fromisoformat(x_timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Invalid X-Timestamp header")
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if abs((now - ts).total_seconds()) > max_skew_seconds:
+        raise HTTPException(status_code=401, detail="Request timestamp outside allowed window")
+
+
 class IssuerRegistrationRequest(BaseModel):
     public_key: str
     challenge: str
@@ -155,7 +168,8 @@ def publish_certificate(
     if issuer.status != "active":
         raise HTTPException(status_code=403, detail=f"Issuer status is '{issuer.status}'")
 
-    # 2. Verify HTTP request signature
+    # 2. Verify HTTP request timestamp and signature
+    _verify_request_timestamp(x_timestamp)
     try:
         pub = public_key_from_b64url(issuer.public_key) if not issuer.public_key.startswith("-----BEGIN") else public_key_from_pem(issuer.public_key)
         body_bytes = canonical_json_dumps(envelope.model_dump())
@@ -278,7 +292,8 @@ def revoke_certificate(
     if rec.issuer_id != x_issuer_id:
         raise HTTPException(status_code=403, detail="Only issuing authority can revoke this certificate")
 
-    # Verify signature
+    # Verify timestamp and signature
+    _verify_request_timestamp(x_timestamp)
     try:
         issuer = rec.issuer
         pub = (
@@ -338,6 +353,8 @@ def update_issuer_tier(
     x_admin_token: str = Header(..., alias="X-Admin-Token"),
     db: Session = Depends(get_registry_db),
 ) -> dict[str, str]:
+    if not registry_settings.admin_token:
+        raise HTTPException(status_code=503, detail="Admin token not configured")
     if not secrets.compare_digest(x_admin_token, registry_settings.admin_token):
         raise HTTPException(status_code=403, detail="Invalid admin token")
     issuer = db.query(IssuerModel).filter(IssuerModel.id == issuer_id).first()

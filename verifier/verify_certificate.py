@@ -73,7 +73,10 @@ def verify_merkle_inclusion(leaf_data: bytes, leaf_index: int, tree_size: int, a
     r0 = leaf_hash(leaf_data)
 
     for p in audit_path:
-        sibling = bytes.fromhex(p)
+        try:
+            sibling = bytes.fromhex(p)
+        except ValueError:
+            return False
         if sn == 0:
             return False
         if (fn & 1) or (fn == sn):
@@ -173,6 +176,22 @@ def verify_certificate(cert_path: str, pubkey_path: Optional[str] = None, regist
                 head = reg_data.get("signed_tree_head", {})
                 if not proof or not head:
                     print("[FAIL] Registry response missing inclusion proof or signed tree head.", file=sys.stderr)
+                    return False
+
+                info_url = f"{registry_url.rstrip('/')}/.well-known/rctyping-registry.json"
+                info_req = urllib.request.Request(info_url, headers={"User-Agent": "rctyping-standalone-verifier"})
+                with urllib.request.urlopen(info_req, timeout=5) as info_resp:
+                    reg_info = json.loads(info_resp.read().decode("utf-8"))
+                reg_pub_b64 = reg_info.get("registry_public_key_b64", "")
+                if not reg_pub_b64:
+                    print("[FAIL] Registry metadata missing public key.", file=sys.stderr)
+                    return False
+                try:
+                    reg_pub = ed25519.Ed25519PublicKey.from_public_bytes(b64url_decode(reg_pub_b64))
+                    head_canonical = f"{head['tree_size']}:{head['root_hash']}:{head['timestamp']}".encode("utf-8")
+                    reg_pub.verify(b64url_decode(head["signature"]), head_canonical)
+                except Exception:
+                    print("[FAIL] Registry signed tree head signature is INVALID.", file=sys.stderr)
                     return False
 
                 inc_valid = verify_merkle_inclusion(

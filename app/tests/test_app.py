@@ -284,7 +284,7 @@ def test_typing_thoughts_storage_encryption_folders_and_zip_export():
         html_resp = client.get("/")
         assert html_resp.status_code == 200
         assert "Typing Thoughts" in html_resp.text
-        assert "Export Storage (.zip)" in html_resp.text
+        assert "Export Brain (.zip)" in html_resp.text
 
         # 1. Create root folder and nested folder
         f_root_resp = client.post("/api/thoughts/folders", json={"name": "Projects"})
@@ -639,12 +639,26 @@ def test_cli_verify_rejects_revoked_registry_certificate(
     cert_path.write_text(json.dumps(envelope.model_dump()), encoding="utf-8")
 
     tree = MerkleTree([canonical_json_dumps(envelope.model_dump())])
+    reg_priv, reg_pub = generate_keypair()
+    from rctyping_common.certificate import b64url_encode, public_key_to_b64url
+
+    ts_str = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    head_msg = f"1:{tree.root_hex()}:{ts_str}".encode("utf-8")
+    head_sig = b64url_encode(reg_priv.sign(head_msg))
 
     class _MockResp:
-        status_code = 200
+        def __init__(self, data: dict[str, Any]) -> None:
+            self.status_code = 200
+            self._data = data
 
         def json(self) -> dict[str, Any]:
-            return {
+            return self._data
+
+    def _mock_get(url: str, *args: Any, **kwargs: Any) -> _MockResp:
+        if url.endswith("/.well-known/rctyping-registry.json"):
+            return _MockResp({"registry_public_key_b64": public_key_to_b64url(reg_pub)})
+        return _MockResp(
+            {
                 "envelope": envelope.model_dump(),
                 "leaf_index": 0,
                 "tree_size": 1,
@@ -655,19 +669,47 @@ def test_cli_verify_rejects_revoked_registry_certificate(
                 "signed_tree_head": {
                     "tree_size": 1,
                     "root_hash": tree.root_hex(),
-                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                    "signature": "sig",
+                    "timestamp": ts_str,
+                    "signature": head_sig,
                 },
             }
-
-    def _mock_get(*args: Any, **kwargs: Any) -> _MockResp:
-        return _MockResp()
+        )
 
     monkeypatch.setattr(httpx, "get", _mock_get)
     args = argparse.Namespace(certificate_file=str(cert_path), pubkey=None, registry="http://registry.local")
     with pytest.raises(SystemExit) as exc:
         cmd_verify(args)
     assert exc.value.code == 2
+
+
+def test_anticheat_flags_non_monotonic_timestamps_and_consumes_keyups():
+    from rctyping_app.core.anticheat import evaluate_keystroke_integrity
+    from rctyping_app.core.scoring import compute_metrics
+    from rctyping_common.models import KeystrokeEvent
+
+    # Out-of-order timestamps should be flagged and not produce negative duration
+    events = [
+        KeystrokeEvent(t_ms=5000, key="a", type="keydown", is_trusted=True),
+        KeystrokeEvent(t_ms=100, key="b", type="keydown", is_trusted=True),
+        KeystrokeEvent(t_ms=200, key="c", type="keydown", is_trusted=True),
+    ] + [
+        KeystrokeEvent(t_ms=200 + i * 50, key="d", type="keydown", is_trusted=True)
+        for i in range(10)
+    ]
+    integrity, flags = evaluate_keystroke_integrity(events, server_duration_ms=5000)
+    assert integrity == "flagged"
+    assert "non_monotonic_timestamps" in flags
+
+    metrics, _ = compute_metrics("abcdefghijklm", events, server_duration_ms=5000)
+    assert metrics.duration_ms >= 4900
+
+    # Single keyup shared by 25 keydowns should NOT be falsely flagged as uniform dwell
+    dwell_events = [
+        KeystrokeEvent(t_ms=i * 100, key="a", type="keydown", is_trusted=True)
+        for i in range(25)
+    ] + [KeystrokeEvent(t_ms=3000, key="a", type="keyup", is_trusted=True)]
+    _, dwell_flags = evaluate_keystroke_integrity(dwell_events, server_duration_ms=2500)
+    assert "uniform_dwell_fixed_macro" not in dwell_flags
 
 
 def test_notebook_ui_menu_settings_info_and_footer():

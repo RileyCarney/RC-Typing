@@ -153,6 +153,8 @@ class PublishWorker:
         if check_resp.status_code == 200:
             self._registered_registries.add(normalized_url)
             return
+        if check_resp.status_code != 404:
+            check_resp.raise_for_status()
 
         # Request registration challenge
         chal_resp = await client.post(f"{normalized_url}/v1/issuers/challenge")

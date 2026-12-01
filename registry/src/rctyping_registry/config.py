@@ -16,7 +16,7 @@ class RegistrySettings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8001
     key_passphrase: Optional[str] = None
-    admin_token: str = "dev-admin-secret"
+    admin_token: Optional[str] = None
 
 
 registry_settings = RegistrySettings()

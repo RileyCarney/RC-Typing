@@ -10,6 +10,7 @@ import zipfile
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from rctyping_app.core.keystore import KeyStore
@@ -215,39 +216,36 @@ def retry_publish(cert_id: str, db: Session = Depends(get_db)):
 
 @router.get("/stats")
 def get_stats(user_id: str = Depends(get_current_user_id), db: Session = Depends(get_db)):
-    certs = (
-        db.query(CertificateModel)
+    rows = (
+        db.query(
+            CertificateModel.category,
+            CertificateModel.language,
+            func.count(CertificateModel.id),
+            func.max(CertificateModel.net_wpm),
+            func.avg(CertificateModel.net_wpm),
+            func.avg(CertificateModel.accuracy),
+        )
         .filter(CertificateModel.user_id == user_id, CertificateModel.integrity == "clean")
+        .group_by(CertificateModel.category, CertificateModel.language)
         .all()
     )
     categories_stats: Dict[str, Any] = {}
+    total_certificates = 0
 
-    for c in certs:
-        cat_key = f"{c.category}_{c.language}" if c.language else c.category
-        if cat_key not in categories_stats:
-            categories_stats[cat_key] = {
-                "category": c.category,
-                "language": c.language,
-                "tests_completed": 0,
-                "best_net_wpm": 0.0,
-                "total_wpm": 0.0,
-                "total_accuracy": 0.0,
-            }
-        stat = categories_stats[cat_key]
-        stat["tests_completed"] += 1
-        stat["best_net_wpm"] = max(stat["best_net_wpm"], c.net_wpm)
-        stat["total_wpm"] += c.net_wpm
-        stat["total_accuracy"] += c.accuracy
-
-    for cat_key, stat in categories_stats.items():
-        count = stat["tests_completed"]
-        stat["avg_net_wpm"] = round(stat["total_wpm"] / count, 1)
-        stat["avg_accuracy"] = round(stat["total_accuracy"] / count, 3)
-        del stat["total_wpm"]
-        del stat["total_accuracy"]
+    for category, language, count, best_wpm, avg_wpm, avg_acc in rows:
+        cat_key = f"{category}_{language}" if language else category
+        total_certificates += int(count)
+        categories_stats[cat_key] = {
+            "category": category,
+            "language": language,
+            "tests_completed": int(count),
+            "best_net_wpm": float(best_wpm or 0.0),
+            "avg_net_wpm": round(float(avg_wpm or 0.0), 1),
+            "avg_accuracy": round(float(avg_acc or 0.0), 3),
+        }
 
     return {
-        "total_certificates": len(certs),
+        "total_certificates": total_certificates,
         "by_category": categories_stats,
     }
 
@@ -649,10 +647,12 @@ def export_thoughts_zip(
 
     buf = io.BytesIO()
     used_paths: set[str] = set()
+    seen_dirs: set[str] = set()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for f in folders:
             fpath = resolve_folder_path(f.id, folders_by_id)
-            if fpath:
+            if fpath and fpath not in seen_dirs:
+                seen_dirs.add(fpath)
                 zf.writestr(f"{fpath}/", "")
 
         for t in thoughts:

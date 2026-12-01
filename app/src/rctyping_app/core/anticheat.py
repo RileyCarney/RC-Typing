@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 import math
 from typing import List, Tuple
 from rctyping_common.models import KeystrokeEvent
@@ -39,12 +40,17 @@ def evaluate_keystroke_integrity(
     if skew > max_clock_skew_ms:
         flags.append(f"clock_skew_excessive_{skew}ms")
 
-    # 3. Inter-keystroke intervals (IKIs)
+    # 3. Inter-keystroke intervals (IKIs) and monotonic timestamp check
     ikis: List[float] = []
+    non_monotonic = False
     for i in range(1, len(keydown_events)):
         delta = keydown_events[i].t_ms - keydown_events[i - 1].t_ms
-        if delta >= 0:
+        if delta < 0:
+            non_monotonic = True
+        else:
             ikis.append(float(delta))
+    if non_monotonic:
+        flags.append("non_monotonic_timestamps")
 
     if ikis:
         mean_iki = sum(ikis) / len(ikis)
@@ -68,14 +74,15 @@ def evaluate_keystroke_integrity(
     for e in events:
         if e.type == "keyup":
             keyup_dict.setdefault(e.key, []).append(e.t_ms)
+    for ku_list in keyup_dict.values():
+        ku_list.sort()
 
     for kd in keydown_events:
         ku_list = keyup_dict.get(kd.key)
         if ku_list:
-            # Find earliest keyup after keydown
-            matching = [t for t in ku_list if t >= kd.t_ms]
-            if matching:
-                dwells.append(float(matching[0] - kd.t_ms))
+            idx = bisect_left(ku_list, kd.t_ms)
+            if idx < len(ku_list):
+                dwells.append(float(ku_list.pop(idx) - kd.t_ms))
 
     if len(dwells) >= 20:
         # Check if all dwell times are identical and non-zero (macro device with fixed duration)

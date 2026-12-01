@@ -119,17 +119,27 @@ def test_standalone_verifier_rejects_revoked_and_bad_proof(
         def __exit__(self, *args: object) -> bool:
             return False
 
+    from rctyping_common.certificate import b64url_encode, public_key_to_b64url
+
+    reg_priv, reg_pub = generate_keypair()
+    reg_pub_b64 = public_key_to_b64url(reg_pub)
+
     def _make_urlopen(body: dict[str, Any]) -> Callable[..., _FakeResp]:
-        def _urlopen(req: object, timeout: float = 5) -> _FakeResp:
+        def _urlopen(req: Any, timeout: float = 5) -> _FakeResp:
+            url = getattr(req, "full_url", str(req))
+            if url.endswith("/.well-known/rctyping-registry.json"):
+                return _FakeResp({"registry_public_key_b64": reg_pub_b64})
             return _FakeResp(body)
 
         return _urlopen
 
+    ts_str = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    head_sig = b64url_encode(reg_priv.sign(f"1:{tree.root_hex()}:{ts_str}".encode("utf-8")))
     signed_tree_head: dict[str, Any] = {
         "tree_size": 1,
         "root_hash": tree.root_hex(),
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "signature": "sig",
+        "timestamp": ts_str,
+        "signature": head_sig,
     }
     base_record: dict[str, Any] = {
         "envelope": envelope.model_dump(),
@@ -149,9 +159,20 @@ def test_standalone_verifier_rejects_revoked_and_bad_proof(
     monkeypatch.setattr(urllib.request, "urlopen", _make_urlopen(revoked_record))
     assert verify_certificate(str(cert_file), registry_url="http://registry.local") is False
 
+    bad_sig_record: dict[str, Any] = {
+        **base_record,
+        "signed_tree_head": {**signed_tree_head, "signature": "AAAA"},
+    }
+    monkeypatch.setattr(urllib.request, "urlopen", _make_urlopen(bad_sig_record))
+    assert verify_certificate(str(cert_file), registry_url="http://registry.local") is False
+
     bad_proof_record: dict[str, Any] = {
         **base_record,
         "signed_tree_head": {**signed_tree_head, "root_hash": "ff" * 32},
     }
     monkeypatch.setattr(urllib.request, "urlopen", _make_urlopen(bad_proof_record))
     assert verify_certificate(str(cert_file), registry_url="http://registry.local") is False
+
+    from verifier.verify_certificate import verify_merkle_inclusion
+
+    assert verify_merkle_inclusion(b"data", 0, 2, ["not-hex!"], "00" * 32) is False
