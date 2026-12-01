@@ -625,6 +625,17 @@ input[type="checkbox"] {
   background: rgba(38, 34, 29, 0.08);
 }
 
+.char.current::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2.5px;
+  background-color: #000000;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .char.current {
     animation: blink 1s step-start infinite;
@@ -632,7 +643,7 @@ input[type="checkbox"] {
 }
 
 @keyframes blink {
-  50% { border-color: transparent; }
+  50% { border-left-color: transparent; }
 }
 
 .focus-notice {

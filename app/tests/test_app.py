@@ -1259,6 +1259,35 @@ def test_typing_thoughts_file_explorer_left_sidebar_keeps_page_centered():
         assert "fileExplorerSidebar.hidden = !isThoughts;" in js
 
 
+def test_next_letter_has_solid_black_underline():
+    import re
+
+    with _test_client() as client:
+        css = client.get("/static/styles.css").text
+        char_block = re.search(r"\.char\s*\{([^}]*)\}", css)
+        assert char_block is not None
+        assert "position: relative;" in char_block.group(1)
+
+        underline_block = re.search(r"\.char\.current::after\s*\{([^}]*)\}", css)
+        assert underline_block is not None
+        underline_rules = underline_block.group(1)
+        assert "position: absolute;" in underline_rules
+        assert "left: 0;" in underline_rules
+        assert "right: 0;" in underline_rules
+        assert "background-color: #000000;" in underline_rules
+        assert "height: 2.5px;" in underline_rules
+
+        blink_block = re.search(r"@keyframes blink\s*\{([^}]*\{[^}]*\})\s*\}", css)
+        assert blink_block is not None
+        assert "border-left-color: transparent;" in blink_block.group(1)
+
+        js = client.get("/static/app.js").text
+        assert "if (i === 0) span.classList.add('current');" in js
+        assert "charElements[idx + 1].classList.add('current');" in js
+        assert "charElements[idx].className = 'char current';" in js
+
+
+
 
 
 
