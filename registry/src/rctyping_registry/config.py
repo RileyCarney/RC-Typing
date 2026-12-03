@@ -17,6 +17,8 @@ class RegistrySettings(BaseSettings):
     port: int = 8001
     key_passphrase: Optional[str] = None
     admin_token: Optional[str] = None
+    public_mode: bool = False
+    expose_docs: Optional[bool] = None
 
 
 registry_settings = RegistrySettings()

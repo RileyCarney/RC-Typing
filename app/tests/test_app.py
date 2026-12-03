@@ -371,7 +371,7 @@ def test_typing_thoughts_storage_encryption_folders_and_zip_export():
         # 6. Deleting a folder preserves thoughts by moving them up to parent and updates markdown frontmatter
         del_sub = client.delete(f"/api/thoughts/folders/{ideas_folder['id']}")
         assert del_sub.status_code == 200
-        storage_resp = client.get("/api/thoughts/storage")
+        storage_resp = client.get("/api/thoughts/brain")
         assert storage_resp.status_code == 200
         storage_data = storage_resp.json()
         t1_after = next(t for t in storage_data["thoughts"] if t["id"] == t1["id"])

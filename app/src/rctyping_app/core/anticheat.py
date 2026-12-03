@@ -14,6 +14,8 @@ def evaluate_keystroke_integrity(
     min_human_iki_ms: float = 0.0,
     min_iki_stddev_ms: float = 4.0,
     max_clock_skew_ms: int = 4000,
+    target_length: int = 0,
+    reconstructed_length: int = 0,
 ) -> Tuple[str, List[str]]:
     """Analyze keystroke event dynamics for automation, macros, or manipulation.
 
@@ -29,6 +31,9 @@ def evaluate_keystroke_integrity(
 
     if len(keydown_events) < 10:
         flags.append("insufficient_events")
+
+    if target_length > 0 and reconstructed_length < int(target_length * 0.8):
+        flags.append("incomplete_passage")
 
     # 1. Untrusted browser events (synthetic script dispatch)
     if any(not e.is_trusted for e in events):
@@ -77,12 +82,15 @@ def evaluate_keystroke_integrity(
     for ku_list in keyup_dict.values():
         ku_list.sort()
 
+    keyup_cursors: dict[str, int] = {}
     for kd in keydown_events:
         ku_list = keyup_dict.get(kd.key)
         if ku_list:
-            idx = bisect_left(ku_list, kd.t_ms)
+            start = keyup_cursors.get(kd.key, 0)
+            idx = bisect_left(ku_list, kd.t_ms, lo=start)
             if idx < len(ku_list):
-                dwells.append(float(ku_list.pop(idx) - kd.t_ms))
+                dwells.append(float(ku_list[idx] - kd.t_ms))
+                keyup_cursors[kd.key] = idx + 1
 
     if len(dwells) >= 20:
         # Check if all dwell times are identical and non-zero (macro device with fixed duration)

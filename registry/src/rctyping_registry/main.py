@@ -1,8 +1,8 @@
 """FastAPI main application entrypoint for rc-typing Registry."""
 
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Response
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from rctyping_registry.api.routes import router as registry_api_router
 from rctyping_registry.config import registry_settings
@@ -33,12 +33,36 @@ async def lifespan(app: FastAPI):
 
 
 def create_registry_app() -> FastAPI:
+    show_docs = (
+        registry_settings.expose_docs
+        if registry_settings.expose_docs is not None
+        else (not registry_settings.public_mode)
+    )
     app = FastAPI(
         title="rc-typing-registry",
         description="Public transparency log and verification registry for rc-typing certificates",
         version="0.1.0",
         lifespan=lifespan,
+        docs_url="/docs" if show_docs else None,
+        redoc_url="/redoc" if show_docs else None,
+        openapi_url="/openapi.json" if show_docs else None,
     )
+
+    @app.middleware("http")
+    async def security_middleware(request: Request, call_next):
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > 1024 * 1024:
+                    return JSONResponse({"detail": "Request body too large"}, status_code=413)
+            except ValueError:
+                return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
+
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        return response
 
     app.include_router(registry_api_router, prefix="/v1")
 
@@ -95,7 +119,7 @@ def create_registry_app() -> FastAPI:
     async function lookupCert() {
       const id = document.getElementById('cert-id-input').value.trim();
       if (!id) return;
-      const res = await fetch(`/v1/certificates/${id}`);
+      const res = await fetch(`/v1/certificates/${encodeURIComponent(id)}`);
       const data = await res.json();
       document.getElementById('result-box').style.display = 'block';
       document.getElementById('json-display').innerText = JSON.stringify(data, null, 2);

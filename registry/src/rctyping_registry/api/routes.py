@@ -5,9 +5,12 @@ from __future__ import annotations
 import datetime
 import hashlib
 import secrets
+import threading
+import time
+from collections import defaultdict, deque
 from typing import Any
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from rctyping_common.canonical import canonical_json_dumps, canonical_json_hash
@@ -38,6 +41,36 @@ from rctyping_registry.services.log_service import LogService
 router = APIRouter()
 
 
+class _RegistryRateLimiter:
+    def __init__(self, max_requests: int, window_seconds: int) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def check(self, key: str) -> None:
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            q = self._hits[key]
+            while q and q[0] < cutoff:
+                q.popleft()
+            if len(q) >= self.max_requests:
+                raise HTTPException(status_code=429, detail="Rate limit exceeded")
+            q.append(now)
+
+
+_challenge_limiter = _RegistryRateLimiter(max_requests=20, window_seconds=60)
+_publish_limiter = _RegistryRateLimiter(max_requests=60, window_seconds=60)
+
+
+def _client_key(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 def get_log_service() -> LogService:
     from rctyping_registry.main import registry_log_service
     if registry_log_service is None:
@@ -66,20 +99,25 @@ def _verify_request_timestamp(x_timestamp: str, max_skew_seconds: int = 300) -> 
 
 
 class IssuerRegistrationRequest(BaseModel):
-    public_key: str
-    challenge: str
-    signature: str
+    public_key: str = Field(..., max_length=1024)
+    challenge: str = Field(..., max_length=128)
+    signature: str = Field(..., max_length=256)
 
 
 class RevocationRequest(BaseModel):
-    reason: str = "User requested certificate revocation"
+    reason: str = Field("User requested certificate revocation", max_length=512)
 
 
 @router.post("/issuers/challenge")
-def request_challenge(db: Session = Depends(get_registry_db)) -> dict[str, str]:
+def request_challenge(request: Request, db: Session = Depends(get_registry_db)) -> dict[str, str]:
     """Generate a challenge for proof-of-possession during issuer registration."""
+    if registry_settings.public_mode:
+        _challenge_limiter.check(_client_key(request))
     now = datetime.datetime.now(datetime.timezone.utc)
     db.query(RegistrationChallengeModel).filter(RegistrationChallengeModel.expires_at < now).delete()
+    active_count = db.query(RegistrationChallengeModel).count()
+    if active_count >= 10000:
+        raise HTTPException(status_code=429, detail="Too many pending registration challenges")
     token = secrets.token_hex(32)
     expires = now + datetime.timedelta(minutes=5)
     record = RegistrationChallengeModel(challenge=token, created_at=now, expires_at=expires)
@@ -154,13 +192,16 @@ def get_issuer(issuer_id: str, db: Session = Depends(get_registry_db)) -> dict[s
 @router.post("/certificates", response_model=RegistryReceipt)
 def publish_certificate(
     envelope: CertificateEnvelope,
-    x_issuer_id: str = Header(..., alias="X-Issuer-Id"),
-    x_timestamp: str = Header(..., alias="X-Timestamp"),
-    x_signature: str = Header(..., alias="X-Signature"),
+    request: Request,
+    x_issuer_id: str = Header(..., alias="X-Issuer-Id", max_length=128),
+    x_timestamp: str = Header(..., alias="X-Timestamp", max_length=64),
+    x_signature: str = Header(..., alias="X-Signature", max_length=256),
     db: Session = Depends(get_registry_db),
     log_service: LogService = Depends(get_log_service),
 ) -> RegistryReceipt:
     """Publish a signed certificate to the transparency log."""
+    if registry_settings.public_mode:
+        _publish_limiter.check(f"{x_issuer_id}:{_client_key(request)}")
     # 1. Lookup issuer
     issuer = db.query(IssuerModel).filter(IssuerModel.id == x_issuer_id).first()
     if not issuer:

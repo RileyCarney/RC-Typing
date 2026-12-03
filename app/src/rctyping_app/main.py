@@ -2,8 +2,8 @@
 
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import FastAPI, Response
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from rctyping_app.api.routes import router as api_router
@@ -47,12 +47,36 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    show_docs = settings.expose_docs if settings.expose_docs is not None else (not settings.public_mode)
     app = FastAPI(
         title="rc-typing",
         description="Typing application measuring speed across categories of thought with verifiable certificates",
         version="0.1.0",
         lifespan=lifespan,
+        docs_url="/docs" if show_docs else None,
+        redoc_url="/redoc" if show_docs else None,
+        openapi_url="/openapi.json" if show_docs else None,
     )
+
+    @app.middleware("http")
+    async def security_middleware(request: Request, call_next):
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > 2 * 1024 * 1024:
+                    return JSONResponse({"detail": "Request body too large"}, status_code=413)
+            except ValueError:
+                return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
+
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'",
+        )
+        return response
 
     # API router
     app.include_router(api_router, prefix="/api")

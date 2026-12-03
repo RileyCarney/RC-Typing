@@ -100,6 +100,7 @@ class SessionModel(Base):
     )
     finished_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="in_progress", nullable=False)
+    typing_started: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     raw_events: Mapped[Optional[list[dict[str, Any]]]] = mapped_column(JSON, nullable=True)
 
     user: Mapped[UserModel] = relationship(back_populates="sessions")

@@ -10,6 +10,7 @@ from typing import Any, Optional
 import httpx
 
 from rctyping_app.core.keystore import KeyStore
+from rctyping_app.core.security import validate_registry_url
 from rctyping_app.db.models import CertificateModel, PublishJobModel, UserSettingsModel
 from rctyping_app.db.session import get_app_session
 from rctyping_common.canonical import canonical_json_dumps
@@ -51,7 +52,7 @@ class PublishWorker:
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=10.0)
+            self._client = httpx.AsyncClient(timeout=10.0, follow_redirects=False)
         return self._client
 
     async def _close_client(self) -> None:
@@ -175,7 +176,7 @@ class PublishWorker:
         self._registered_registries.add(normalized_url)
 
     async def _publish_to_registry(self, registry_url: str, envelope_dict: dict[str, Any]) -> dict[str, Any]:
-        normalized_url = registry_url.rstrip("/")
+        normalized_url = validate_registry_url(registry_url)
         client = await self._get_client()
         await self._ensure_issuer_registered(client, normalized_url)
 

@@ -8,12 +8,20 @@ import re
 import uuid
 import zipfile
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from rctyping_app.config import settings
 from rctyping_app.core.keystore import KeyStore
+from rctyping_app.core.security import (
+    RateLimiter,
+    client_ip_from_request,
+    get_current_user_id,
+    require_owner,
+    validate_registry_url,
+)
 from rctyping_app.db.models import (
     CertificateModel,
     PublishJobModel,
@@ -21,7 +29,6 @@ from rctyping_app.db.models import (
     ThoughtModel,
     UserSettingsModel,
 )
-from rctyping_app.db.session import DEFAULT_USER_ID, get_db
 from rctyping_app.services.certificate_service import CertificateService
 from rctyping_app.services.session_service import SessionService
 from rctyping_common.certificate import verify_certificate_envelope
@@ -33,23 +40,23 @@ from rctyping_common.models import (
     VerificationResult,
 )
 
+from rctyping_app.db.session import get_db
+
 router = APIRouter()
 
+_session_limiter = RateLimiter(max_requests=30, window_seconds=60)
+_verify_limiter = RateLimiter(max_requests=60, window_seconds=60)
 
-# Multi-user readiness: current_user dependency
-def get_current_user_id() -> str:
-    """Dependency returning current user ID.
 
-    In v1, returns default user ID.
-    Can be easily swapped to session cookies, JWTs, or OIDC tokens later.
-    """
-    return DEFAULT_USER_ID
+def _enforce_rate_limit(limiter: RateLimiter, request: Request) -> None:
+    if settings.public_mode:
+        limiter.check(client_ip_from_request(request))
 
 
 # Request / Response Schemas
 class StartSessionRequest(BaseModel):
-    category: str
-    language: Optional[str] = None
+    category: str = Field(..., max_length=32)
+    language: Optional[str] = Field(None, max_length=32)
 
 
 class StartSessionResponse(BaseModel):
@@ -61,8 +68,8 @@ class StartSessionResponse(BaseModel):
 
 
 class FinishSessionRequest(BaseModel):
-    events: List[KeystrokeEvent]
-    subject_name: Optional[str] = None
+    events: List[KeystrokeEvent] = Field(..., max_length=10000)
+    subject_name: Optional[str] = Field(None, max_length=64)
 
 
 class FinishSessionResponse(BaseModel):
@@ -73,8 +80,8 @@ class FinishSessionResponse(BaseModel):
 
 class SettingsUpdateRequest(BaseModel):
     publish_to_registry: Optional[bool] = None
-    default_cert_name: Optional[str] = None
-    registry_url: Optional[str] = None
+    default_cert_name: Optional[str] = Field(None, max_length=64)
+    registry_url: Optional[str] = Field(None, max_length=255)
 
 
 def get_corpus_repo() -> CorpusRepository:
@@ -99,10 +106,12 @@ def get_categories(corpus_repo: CorpusRepository = Depends(get_corpus_repo)) -> 
 @router.post("/sessions", response_model=StartSessionResponse)
 def start_session(
     req: StartSessionRequest,
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db),
     corpus_repo: CorpusRepository = Depends(get_corpus_repo),
 ):
+    _enforce_rate_limit(_session_limiter, request)
     service = SessionService(db, corpus_repo)
     try:
         session, passage = service.start_session(user_id, req.category, req.language)
@@ -144,11 +153,13 @@ def start_session_typing(
 def finish_session(
     session_id: str,
     req: FinishSessionRequest,
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db),
     keystore: KeyStore = Depends(get_keystore),
     corpus_repo: CorpusRepository = Depends(get_corpus_repo),
 ):
+    _enforce_rate_limit(_session_limiter, request)
     service = CertificateService(db, keystore, corpus_repo)
     try:
         envelope, metrics, reg_status = service.finish_session_and_issue_certificate(
@@ -168,8 +179,16 @@ def finish_session(
 
 
 @router.get("/certificates/{cert_id}")
-def get_certificate(cert_id: str, db: Session = Depends(get_db)):
-    cert = db.query(CertificateModel).filter(CertificateModel.id == cert_id).first()
+def get_certificate(
+    cert_id: str,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    cert = (
+        db.query(CertificateModel)
+        .filter(CertificateModel.id == cert_id, CertificateModel.user_id == user_id)
+        .first()
+    )
     if not cert:
         raise HTTPException(status_code=404, detail="Certificate not found")
     job = db.query(PublishJobModel).filter(PublishJobModel.cert_id == cert_id).first()
@@ -182,22 +201,39 @@ def get_certificate(cert_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/certificates/{cert_id}/download")
-def download_certificate(cert_id: str, db: Session = Depends(get_db)):
-    cert = db.query(CertificateModel).filter(CertificateModel.id == cert_id).first()
+def download_certificate(
+    cert_id: str,
+    user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    cert = (
+        db.query(CertificateModel)
+        .filter(CertificateModel.id == cert_id, CertificateModel.user_id == user_id)
+        .first()
+    )
     if not cert:
         raise HTTPException(status_code=404, detail="Certificate not found")
     import json
     content = json.dumps(cert.envelope, indent=2)
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", cert_id)[:64] or "cert"
     return Response(
         content=content,
         media_type="application/json",
-        headers={"Content-Disposition": f"attachment; filename=certificate-{cert_id}.json"},
+        headers={"Content-Disposition": f"attachment; filename=certificate-{safe_id}.json"},
     )
 
 
 @router.post("/certificates/{cert_id}/publish")
-def retry_publish(cert_id: str, db: Session = Depends(get_db)):
-    cert = db.query(CertificateModel).filter(CertificateModel.id == cert_id).first()
+def retry_publish(
+    cert_id: str,
+    user_id: str = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    cert = (
+        db.query(CertificateModel)
+        .filter(CertificateModel.id == cert_id, CertificateModel.user_id == user_id)
+        .first()
+    )
     if not cert:
         raise HTTPException(status_code=404, detail="Certificate not found")
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -251,7 +287,7 @@ def get_stats(user_id: str = Depends(get_current_user_id), db: Session = Depends
 
 
 @router.get("/settings")
-def get_settings(user_id: str = Depends(get_current_user_id), db: Session = Depends(get_db)):
+def get_settings(user_id: str = Depends(require_owner), db: Session = Depends(get_db)):
     s = db.query(UserSettingsModel).filter(UserSettingsModel.user_id == user_id).first()
     if not s:
         raise HTTPException(status_code=404, detail="Settings not found")
@@ -265,7 +301,7 @@ def get_settings(user_id: str = Depends(get_current_user_id), db: Session = Depe
 @router.put("/settings")
 def update_settings(
     req: SettingsUpdateRequest,
-    user_id: str = Depends(get_current_user_id),
+    user_id: str = Depends(require_owner),
     db: Session = Depends(get_db),
 ):
     s = db.query(UserSettingsModel).filter(UserSettingsModel.user_id == user_id).first()
@@ -276,7 +312,13 @@ def update_settings(
     if req.default_cert_name is not None:
         s.default_cert_name = req.default_cert_name
     if req.registry_url is not None:
-        s.registry_url = req.registry_url
+        if req.registry_url.strip() == "":
+            s.registry_url = None
+        else:
+            try:
+                s.registry_url = validate_registry_url(req.registry_url)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e))
     db.commit()
     return {
         "publish_to_registry": s.publish_to_registry,
@@ -286,8 +328,9 @@ def update_settings(
 
 
 @router.post("/verify", response_model=VerificationResult)
-def verify_certificate_endpoint(envelope: CertificateEnvelope):
+def verify_certificate_endpoint(envelope: CertificateEnvelope, request: Request):
     """Verify an uploaded or pasted certificate envelope mathematically."""
+    _enforce_rate_limit(_verify_limiter, request)
     is_valid = verify_certificate_envelope(envelope)
     if not is_valid:
         return VerificationResult(
@@ -311,22 +354,22 @@ def verify_certificate_endpoint(envelope: CertificateEnvelope):
 
 
 class CreateFolderRequest(BaseModel):
-    name: str
-    parent_id: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=128)
+    parent_id: Optional[str] = Field(None, max_length=64)
 
 
 class CreateThoughtRequest(BaseModel):
-    content: str
+    content: str = Field(..., min_length=1, max_length=100000)
     duration_ms: int = Field(..., ge=1)
     wpm: Optional[float] = Field(None, ge=0.0)
-    folder_id: Optional[str] = None
-    filename: Optional[str] = None
+    folder_id: Optional[str] = Field(None, max_length=64)
+    filename: Optional[str] = Field(None, max_length=128)
 
 
 class UpdateThoughtRequest(BaseModel):
-    folder_id: Optional[str] = None
+    folder_id: Optional[str] = Field(None, max_length=64)
     move_to_root: bool = False
-    filename: Optional[str] = None
+    filename: Optional[str] = Field(None, max_length=128)
 
 
 def _sanitize_folder_name(name: str) -> str:
@@ -438,7 +481,7 @@ def _serialize_thought(
 
 @router.get("/thoughts/brain")
 def get_thoughts_brain(
-    user_id: str = Depends(get_current_user_id),
+    user_id: str = Depends(require_owner),
     db: Session = Depends(get_db),
     keystore: KeyStore = Depends(get_keystore),
 ):
@@ -478,7 +521,7 @@ def get_thoughts_brain(
 @router.post("/thoughts/folders")
 def create_thought_folder(
     req: CreateFolderRequest,
-    user_id: str = Depends(get_current_user_id),
+    user_id: str = Depends(require_owner),
     db: Session = Depends(get_db),
 ):
     clean_name = _sanitize_folder_name(req.name)
@@ -511,7 +554,7 @@ def create_thought_folder(
 @router.delete("/thoughts/folders/{folder_id}")
 def delete_thought_folder(
     folder_id: str,
-    user_id: str = Depends(get_current_user_id),
+    user_id: str = Depends(require_owner),
     db: Session = Depends(get_db),
 ):
     folder = (
@@ -537,7 +580,7 @@ def delete_thought_folder(
 @router.post("/thoughts")
 def push_thought(
     req: CreateThoughtRequest,
-    user_id: str = Depends(get_current_user_id),
+    user_id: str = Depends(require_owner),
     db: Session = Depends(get_db),
     keystore: KeyStore = Depends(get_keystore),
 ):
@@ -581,7 +624,7 @@ def push_thought(
 def update_thought(
     thought_id: str,
     req: UpdateThoughtRequest,
-    user_id: str = Depends(get_current_user_id),
+    user_id: str = Depends(require_owner),
     db: Session = Depends(get_db),
     keystore: KeyStore = Depends(get_keystore),
 ):
@@ -615,7 +658,7 @@ def update_thought(
 @router.delete("/thoughts/{thought_id}")
 def delete_thought(
     thought_id: str,
-    user_id: str = Depends(get_current_user_id),
+    user_id: str = Depends(require_owner),
     db: Session = Depends(get_db),
 ):
     thought = (
@@ -632,7 +675,7 @@ def delete_thought(
 
 @router.get("/thoughts/export-zip")
 def export_thoughts_zip(
-    user_id: str = Depends(get_current_user_id),
+    user_id: str = Depends(require_owner),
     db: Session = Depends(get_db),
     keystore: KeyStore = Depends(get_keystore),
 ):

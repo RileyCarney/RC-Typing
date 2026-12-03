@@ -56,7 +56,9 @@ class SessionService:
         session = self.get_session(session_id, user_id)
         if not session or session.status != "in_progress":
             return None
-        session.started_at = datetime.datetime.now(datetime.timezone.utc)
-        self.db.commit()
-        self.db.refresh(session)
+        if not session.typing_started:
+            session.started_at = datetime.datetime.now(datetime.timezone.utc)
+            session.typing_started = True
+            self.db.commit()
+            self.db.refresh(session)
         return session

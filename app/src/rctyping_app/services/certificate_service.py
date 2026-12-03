@@ -7,6 +7,7 @@ import hashlib
 import json
 import uuid
 from typing import List, Optional
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from rctyping_app.config import settings
@@ -60,6 +61,19 @@ class CertificateService:
         if session.status != "in_progress":
             raise ValueError(f"Session is already in status '{session.status}'")
 
+        # Atomically claim the session so concurrent finish calls cannot double-issue
+        claim = self.db.execute(
+            update(SessionModel)
+            .where(
+                SessionModel.id == session_id,
+                SessionModel.user_id == user_id,
+                SessionModel.status == "in_progress",
+            )
+            .values(status="completing")
+        )
+        if claim.rowcount == 0:
+            raise ValueError("Session is already being completed")
+
         finished_at = datetime.datetime.now(datetime.timezone.utc)
         server_duration_ms = int((finished_at - session.started_at.replace(tzinfo=datetime.timezone.utc)).total_seconds() * 1000)
 
@@ -68,7 +82,7 @@ class CertificateService:
             raise ValueError(f"Passage '{session.passage_id}' missing from corpus")
 
         # 1. Compute metrics and replay
-        metrics, _ = compute_metrics(
+        metrics, reconstructed = compute_metrics(
             passage.text,
             events,
             server_duration_ms,
@@ -82,6 +96,8 @@ class CertificateService:
             min_human_iki_ms=settings.min_human_iki_ms,
             min_iki_stddev_ms=settings.min_iki_stddev_ms,
             max_clock_skew_ms=settings.max_clock_skew_ms,
+            target_length=len(passage.text) if settings.public_mode else 0,
+            reconstructed_length=len(reconstructed),
         )
 
         # 3. Serialized events hash

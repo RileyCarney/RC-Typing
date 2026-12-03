@@ -62,8 +62,8 @@ class KeystrokeEvent(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     t_ms: int = Field(..., ge=0, description="Timestamp offset relative to start in milliseconds")
-    key: str = Field(..., description="Key value (e.g. 'a', 'Enter', 'Backspace')")
-    type: str = Field(..., description="'keydown' or 'keyup'")
+    key: str = Field(..., max_length=32, description="Key value (e.g. 'a', 'Enter', 'Backspace')")
+    type: str = Field(..., max_length=16, description="'keydown' or 'keyup'")
     is_trusted: bool = Field(default=True, description="Whether isTrusted was true in the browser event")
 
 
@@ -77,20 +77,20 @@ class CertificatePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: int = Field(default=1, description="Certificate schema version")
-    cert_id: str = Field(..., description="Unique UUID for this certificate")
-    issued_at: str = Field(..., description="ISO 8601 UTC timestamp of certificate generation")
+    cert_id: str = Field(..., max_length=64, description="Unique UUID for this certificate")
+    issued_at: str = Field(..., max_length=64, description="ISO 8601 UTC timestamp of certificate generation")
     subject: str = Field(..., max_length=64, description="User-supplied display name")
-    category: str = Field(..., description="Category: code, prose, reading, technical, formal, conversational")
-    language: Optional[str] = Field(default=None, description="Subcategory/language for code: python, cpp, sql, etc.")
-    passage_id: str = Field(..., description="Identifier of the passage typed")
+    category: str = Field(..., max_length=32, description="Category: code, prose, reading, technical, formal, conversational")
+    language: Optional[str] = Field(default=None, max_length=32, description="Subcategory/language for code: python, cpp, sql, etc.")
+    passage_id: str = Field(..., max_length=128, description="Identifier of the passage typed")
     passage_sha256: str = Field(..., min_length=64, max_length=64, description="SHA-256 of canonical passage text")
     metrics: Metrics = Field(..., description="Computed speed and accuracy metrics")
     keystroke_log_sha256: str = Field(..., min_length=64, max_length=64, description="SHA-256 of keystroke JSON log")
-    integrity: str = Field(default="clean", description="'clean' or 'flagged' by anti-cheat heuristics")
-    assurance: str = Field(default="heuristic-checked", description="'self-attested', 'heuristic-checked', or 'proctored'")
-    nonce: str = Field(..., min_length=16, description="Cryptographic server nonce for this session")
-    issuer_id: str = Field(..., description="SHA-256 fingerprint of issuer public key")
-    alg: str = Field(default="Ed25519", description="Signature algorithm")
+    integrity: str = Field(default="clean", max_length=32, description="'clean' or 'flagged' by anti-cheat heuristics")
+    assurance: str = Field(default="heuristic-checked", max_length=32, description="'self-attested', 'heuristic-checked', or 'proctored'")
+    nonce: str = Field(..., min_length=16, max_length=128, description="Cryptographic server nonce for this session")
+    issuer_id: str = Field(..., max_length=128, description="SHA-256 fingerprint of issuer public key")
+    alg: str = Field(default="Ed25519", max_length=32, description="Signature algorithm")
 
     @field_validator("subject", mode="before")
     @classmethod
@@ -102,8 +102,8 @@ class CertificateEnvelope(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     payload: CertificatePayload
-    signature: str = Field(..., description="Base64url encoded Ed25519 signature over canonical payload")
-    issuer_public_key: str = Field(..., description="Base64url or PEM encoded Ed25519 public key")
+    signature: str = Field(..., max_length=256, description="Base64url encoded Ed25519 signature over canonical payload")
+    issuer_public_key: str = Field(..., max_length=1024, description="Base64url or PEM encoded Ed25519 public key")
 
 
 class InclusionProof(BaseModel):

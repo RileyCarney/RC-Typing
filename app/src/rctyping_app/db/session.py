@@ -49,6 +49,11 @@ def _migrate_schema(eng: Engine) -> None:
         if "encrypted_markdown" in thought_columns:
             with eng.begin() as conn:
                 conn.execute(text("ALTER TABLE thoughts DROP COLUMN encrypted_markdown"))
+    if inspector.has_table("sessions"):
+        session_columns = {col["name"] for col in inspector.get_columns("sessions")}
+        if "typing_started" not in session_columns:
+            with eng.begin() as conn:
+                conn.execute(text("ALTER TABLE sessions ADD COLUMN typing_started BOOLEAN NOT NULL DEFAULT 0"))
 
 
 def init_db(db_path: Path | None = None):
