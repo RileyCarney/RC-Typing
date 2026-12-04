@@ -17,6 +17,7 @@ class AppSettings(BaseSettings):
     port: int = 8000
     key_passphrase: Optional[str] = None
     public_mode: bool = False
+    trust_proxy_headers: bool = False
     owner_token: Optional[str] = None
     registry_url: Optional[str] = "http://localhost:8001"
     allowed_registry_hosts: list[str] = []

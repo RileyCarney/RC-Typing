@@ -1,9 +1,10 @@
 """FastAPI main application entrypoint."""
 
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from rctyping_app.api.routes import router as api_router
@@ -11,6 +12,7 @@ from rctyping_app.config import settings
 from rctyping_app.core.keystore import KeyStore
 from rctyping_app.db.session import init_db
 from rctyping_app.services.publish_worker import PublishWorker
+from rctyping_common.asgi import MaxBodySizeMiddleware
 from rctyping_common.corpus import CorpusRepository
 
 app_keystore: KeyStore | None = None
@@ -59,15 +61,10 @@ def create_app() -> FastAPI:
     )
 
     @app.middleware("http")
-    async def security_middleware(request: Request, call_next):
-        content_length = request.headers.get("content-length")
-        if content_length:
-            try:
-                if int(content_length) > 2 * 1024 * 1024:
-                    return JSONResponse({"detail": "Request body too large"}, status_code=413)
-            except ValueError:
-                return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
-
+    async def security_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -77,6 +74,8 @@ def create_app() -> FastAPI:
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'",
         )
         return response
+
+    app.add_middleware(MaxBodySizeMiddleware, max_bytes=2 * 1024 * 1024)
 
     # API router
     app.include_router(api_router, prefix="/api")

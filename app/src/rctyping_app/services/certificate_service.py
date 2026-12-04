@@ -6,8 +6,9 @@ import datetime
 import hashlib
 import json
 import uuid
-from typing import List, Optional
+from typing import Any, List, Optional, cast
 from sqlalchemy import update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from rctyping_app.config import settings
@@ -62,14 +63,17 @@ class CertificateService:
             raise ValueError(f"Session is already in status '{session.status}'")
 
         # Atomically claim the session so concurrent finish calls cannot double-issue
-        claim = self.db.execute(
-            update(SessionModel)
-            .where(
-                SessionModel.id == session_id,
-                SessionModel.user_id == user_id,
-                SessionModel.status == "in_progress",
-            )
-            .values(status="completing")
+        claim = cast(
+            CursorResult[Any],
+            self.db.execute(
+                update(SessionModel)
+                .where(
+                    SessionModel.id == session_id,
+                    SessionModel.user_id == user_id,
+                    SessionModel.status == "in_progress",
+                )
+                .values(status="completing")
+            ),
         )
         if claim.rowcount == 0:
             raise ValueError("Session is already being completed")
@@ -139,7 +143,7 @@ class CertificateService:
         cert_sha256 = canonical_json_hash(envelope.model_dump())
 
         # 7. Check publish settings
-        publish_enabled = user_settings.publish_to_registry if user_settings else True
+        publish_enabled = user_settings.publish_to_registry if user_settings else settings.publish_default
         registry_status = "pending" if publish_enabled else "local_only"
 
         # 8. Save models

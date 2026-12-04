@@ -111,11 +111,11 @@ class LogService:
                 audit_path=audit_path,
             )
 
-    def get_consistency_proof(self, prior_size: int) -> List[str]:
+    def get_consistency_proof(self, prior_size: int) -> Tuple[List[str], int]:
         with self._lock:
             if not (0 <= prior_size <= self.tree.size):
                 raise IndexError(f"Prior size {prior_size} out of bounds")
-            return self.tree.get_consistency_proof(prior_size)
+            return self.tree.get_consistency_proof(prior_size), self.tree.size
 
     def get_latest_tree_head(self, db: Session) -> Optional[SignedTreeHead]:
         head = db.query(TreeHeadModel).order_by(TreeHeadModel.tree_size.desc()).first()

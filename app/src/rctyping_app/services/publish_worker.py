@@ -9,6 +9,7 @@ import logging
 from typing import Any, Optional
 import httpx
 
+from rctyping_app.config import settings
 from rctyping_app.core.keystore import KeyStore
 from rctyping_app.core.security import validate_registry_url
 from rctyping_app.db.models import CertificateModel, PublishJobModel, UserSettingsModel
@@ -98,7 +99,7 @@ class PublishWorker:
                     continue
 
                 user_settings = db.query(UserSettingsModel).filter(UserSettingsModel.user_id == cert.user_id).first()
-                registry_url = user_settings.registry_url if user_settings else None
+                registry_url = user_settings.registry_url if user_settings else settings.registry_url
                 if not registry_url:
                     job.state = "failed"
                     job.last_error = "No registry_url configured"

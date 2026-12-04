@@ -5,9 +5,6 @@ from __future__ import annotations
 import datetime
 import hashlib
 import secrets
-import threading
-import time
-from collections import defaultdict, deque
 from typing import Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -28,6 +25,7 @@ from rctyping_common.models import (
     SignedTreeHead,
     TrustTier,
 )
+from rctyping_common.rate_limit import RateLimiter, extract_client_ip
 from rctyping_registry.config import registry_settings
 from rctyping_registry.core.registry_keystore import RegistryKeyStore
 from rctyping_registry.db.models import (
@@ -41,34 +39,21 @@ from rctyping_registry.services.log_service import LogService
 router = APIRouter()
 
 
-class _RegistryRateLimiter:
-    def __init__(self, max_requests: int, window_seconds: int) -> None:
-        self.max_requests = max_requests
-        self.window_seconds = window_seconds
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
-        self._lock = threading.Lock()
-
-    def check(self, key: str) -> None:
-        now = time.monotonic()
-        cutoff = now - self.window_seconds
-        with self._lock:
-            q = self._hits[key]
-            while q and q[0] < cutoff:
-                q.popleft()
-            if len(q) >= self.max_requests:
-                raise HTTPException(status_code=429, detail="Rate limit exceeded")
-            q.append(now)
+_challenge_limiter = RateLimiter(max_requests=20, window_seconds=60)
+_publish_limiter = RateLimiter(max_requests=60, window_seconds=60)
 
 
-_challenge_limiter = _RegistryRateLimiter(max_requests=20, window_seconds=60)
-_publish_limiter = _RegistryRateLimiter(max_requests=60, window_seconds=60)
+def _enforce_rate_limit(limiter: RateLimiter, key: str) -> None:
+    if not limiter.allow(key):
+        raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
 
 def _client_key(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    return extract_client_ip(
+        client_host=request.client.host if request.client else None,
+        x_forwarded_for=request.headers.get("x-forwarded-for"),
+        trust_proxy_headers=registry_settings.trust_proxy_headers,
+    )
 
 
 def get_log_service() -> LogService:
@@ -112,7 +97,7 @@ class RevocationRequest(BaseModel):
 def request_challenge(request: Request, db: Session = Depends(get_registry_db)) -> dict[str, str]:
     """Generate a challenge for proof-of-possession during issuer registration."""
     if registry_settings.public_mode:
-        _challenge_limiter.check(_client_key(request))
+        _enforce_rate_limit(_challenge_limiter, _client_key(request))
     now = datetime.datetime.now(datetime.timezone.utc)
     db.query(RegistrationChallengeModel).filter(RegistrationChallengeModel.expires_at < now).delete()
     active_count = db.query(RegistrationChallengeModel).count()
@@ -201,7 +186,7 @@ def publish_certificate(
 ) -> RegistryReceipt:
     """Publish a signed certificate to the transparency log."""
     if registry_settings.public_mode:
-        _publish_limiter.check(f"{x_issuer_id}:{_client_key(request)}")
+        _enforce_rate_limit(_publish_limiter, f"{x_issuer_id}:{_client_key(request)}")
     # 1. Lookup issuer
     issuer = db.query(IssuerModel).filter(IssuerModel.id == x_issuer_id).first()
     if not issuer:
@@ -381,8 +366,8 @@ def get_consistency_proof_endpoint(
     log_service: LogService = Depends(get_log_service),
 ) -> dict[str, Any]:
     try:
-        path = log_service.get_consistency_proof(from_size)
-        return {"from_size": from_size, "to_size": log_service.tree.size, "consistency_path": path}
+        path, to_size = log_service.get_consistency_proof(from_size)
+        return {"from_size": from_size, "to_size": to_size, "consistency_path": path}
     except IndexError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

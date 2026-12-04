@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 import datetime
 from pathlib import Path
-from typing import Iterator
+from typing import Any, cast
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from rctyping_app.config import settings
@@ -25,13 +29,19 @@ def isolated_security_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ite
     app_db_session.reset_db()
 
 
+@contextmanager
+def _test_client(target_app: FastAPI) -> Generator[httpx.Client, None, None]:
+    with TestClient(target_app) as client:
+        yield cast(httpx.Client, client)
+
+
 def test_public_mode_protects_thoughts_settings_and_docs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "public_mode", True)
     monkeypatch.setattr(settings, "owner_token", "super-secret-owner-token")
     monkeypatch.setattr(settings, "expose_docs", None)
 
     pub_app = create_app()
-    with TestClient(pub_app) as client:
+    with _test_client(pub_app) as client:
         # Docs disabled in public mode
         assert client.get("/docs").status_code == 404
         assert client.get("/openapi.json").status_code == 404
@@ -64,10 +74,10 @@ def test_public_mode_visitor_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "owner_token", "owner-tok")
 
     pub_app = create_app()
-    with TestClient(pub_app) as client_a, TestClient(pub_app) as client_b:
+    with _test_client(pub_app) as client_a, _test_client(pub_app) as client_b:
         s_resp = client_a.post("/api/sessions", json={"category": "prose"})
         assert s_resp.status_code == 200
-        session_id = s_resp.json()["session_id"]
+        session_id = str(s_resp.json()["session_id"])
 
         # Visitor B cannot hijack Visitor A's session
         b_start = client_b.post(f"/api/sessions/{session_id}/start")
@@ -95,7 +105,7 @@ def test_ssrf_validation_blocks_private_and_metadata_urls(monkeypatch: pytest.Mo
             validate_registry_url(bad_url)
 
     pub_app = create_app()
-    with TestClient(pub_app) as client:
+    with _test_client(pub_app) as client:
         res = client.put(
             "/api/settings",
             headers={"X-Owner-Token": "owner-tok"},
@@ -107,11 +117,11 @@ def test_ssrf_validation_blocks_private_and_metadata_urls(monkeypatch: pytest.Mo
 def test_mark_session_started_only_once_and_partial_passage_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "public_mode", True)
     app = create_app()
-    with TestClient(app) as client:
+    with _test_client(app) as client:
         s_resp = client.post("/api/sessions", json={"category": "prose"})
         assert s_resp.status_code == 200
-        session_id = s_resp.json()["session_id"]
-        passage_text = s_resp.json()["passage"]["text"]
+        session_id = str(s_resp.json()["session_id"])
+        passage_text = str(s_resp.json()["passage"]["text"])
 
         # First /start sets typing_started
         assert client.post(f"/api/sessions/{session_id}/start").status_code == 200
@@ -134,7 +144,7 @@ def test_mark_session_started_only_once_and_partial_passage_flagged(monkeypatch:
             assert sess.started_at.replace(tzinfo=None) == old_ts.replace(tzinfo=None)
 
         # Submitting only 12 chars of a longer passage is flagged as incomplete_passage
-        short_events = [
+        short_events: list[dict[str, Any]] = [
             {"t_ms": i * 100, "key": ch, "type": "keydown", "is_trusted": True}
             for i, ch in enumerate(passage_text[:12])
         ]
@@ -159,3 +169,105 @@ def test_brain_key_encrypted_when_passphrase_set(tmp_path: Path) -> None:
 
     with pytest.raises((ValueError, TypeError)):
         KeyStore(keys_dir=keys_dir, passphrase=None)
+
+
+def test_rate_limiter_evicts_keys_and_ignores_spoofed_xff(monkeypatch: pytest.MonkeyPatch) -> None:
+    from starlette.requests import Request
+
+    from rctyping_app.core.security import client_ip_from_request
+    from rctyping_common.rate_limit import RateLimiter
+
+    limiter = RateLimiter(max_requests=2, window_seconds=60, max_keys=3)
+    for key in ["ip1", "ip2", "ip3", "ip4"]:
+        assert limiter.allow(key) is True
+    assert len(limiter._hits) <= 3  # pyright: ignore[reportPrivateUsage]
+
+    scope: dict[str, Any] = {
+        "type": "http",
+        "headers": [(b"x-forwarded-for", b"1.2.3.4")],
+        "client": ("10.20.30.40", 12345),
+    }
+    req = Request(scope)
+    monkeypatch.setattr(settings, "trust_proxy_headers", False)
+    assert client_ip_from_request(req) == "10.20.30.40"
+
+    monkeypatch.setattr(settings, "trust_proxy_headers", True)
+    assert client_ip_from_request(req) == "1.2.3.4"
+
+
+@pytest.mark.asyncio
+async def test_chunked_body_over_limit_returns_413() -> None:
+    from rctyping_common.asgi import MaxBodySizeMiddleware
+
+    async def ok_app(scope: Any, receive: Any, send: Any) -> None:
+        while True:
+            msg = await receive()
+            if not msg.get("more_body", False):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok", "more_body": False})
+
+    wrapped = MaxBodySizeMiddleware(ok_app, max_bytes=10)
+    sent: list[dict[str, Any]] = []
+    chunks = iter(
+        [
+            {"type": "http.request", "body": b"123456", "more_body": True},
+            {"type": "http.request", "body": b"78901", "more_body": False},
+        ]
+    )
+
+    async def receive() -> dict[str, Any]:
+        return next(chunks)
+
+    async def send(msg: dict[str, Any]) -> None:
+        sent.append(msg)
+
+    await wrapped({"type": "http", "headers": []}, receive, send)
+    assert sent[0]["status"] == 413
+
+
+@pytest.mark.asyncio
+async def test_public_mode_visitor_certificate_publishes_to_default_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import rctyping_app.db.session as app_db_session
+    from rctyping_app.db.models import CertificateModel, PublishJobModel
+    from rctyping_app.services.publish_worker import PublishWorker
+
+    monkeypatch.setattr(settings, "public_mode", True)
+    monkeypatch.setattr(settings, "owner_token", "owner-tok")
+    monkeypatch.setattr(settings, "registry_url", "https://registry.example.com")
+    monkeypatch.setattr(settings, "publish_default", True)
+
+    pub_app = create_app()
+    with _test_client(pub_app) as client:
+        s_resp = client.post("/api/sessions", json={"category": "prose"})
+        assert s_resp.status_code == 200
+        session_id = str(s_resp.json()["session_id"])
+        passage_text = str(s_resp.json()["passage"]["text"])
+        events = [
+            {"t_ms": i * 80, "key": ch, "type": "keydown", "is_trusted": True}
+            for i, ch in enumerate(passage_text[:15])
+        ]
+        f_resp = client.post(f"/api/sessions/{session_id}/finish", json={"events": events})
+        assert f_resp.status_code == 200
+        cert_id = str(f_resp.json()["certificate"]["payload"]["cert_id"])
+        assert f_resp.json()["registry_status"] == "pending"
+
+        ks = KeyStore(keys_dir=settings.data_dir / "keys")
+        worker = PublishWorker(keystore=ks)
+        captured_urls: list[str] = []
+
+        async def fake_publish(registry_url: str, envelope_dict: dict[str, Any]) -> dict[str, Any]:
+            captured_urls.append(registry_url)
+            return {"cert_id": envelope_dict["payload"]["cert_id"], "leaf_index": 0}
+
+        monkeypatch.setattr(worker, "_publish_to_registry", fake_publish)
+        await worker.process_pending_jobs()
+
+        assert captured_urls == ["https://registry.example.com"]
+        with app_db_session.get_app_session() as db:
+            cert = db.query(CertificateModel).filter(CertificateModel.id == cert_id).first()
+            job = db.query(PublishJobModel).filter(PublishJobModel.cert_id == cert_id).first()
+            assert cert is not None and cert.registry_status == "published"
+            assert job is not None and job.state == "completed"

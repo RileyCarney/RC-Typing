@@ -196,7 +196,7 @@ def get_certificate(
         "envelope": cert.envelope,
         "registry_status": cert.registry_status,
         "receipt": job.receipt if job else None,
-        "created_at": cert.created_at.isoformat(),
+        "created_at": _utc_iso(cert.created_at),
     }
 
 
@@ -510,7 +510,7 @@ def get_thoughts_brain(
                 "name": f.name,
                 "parent_id": f.parent_id,
                 "path": resolve_folder_path(f.id, folders_by_id),
-                "created_at": f.created_at.isoformat(),
+                "created_at": _utc_iso(f.created_at),
             }
             for f in folders
         ],
@@ -547,7 +547,7 @@ def create_thought_folder(
         "name": folder.name,
         "parent_id": folder.parent_id,
         "path": resolve_folder_path(folder.id, folders_by_id),
-        "created_at": folder.created_at.isoformat(),
+        "created_at": _utc_iso(folder.created_at),
     }
 
 

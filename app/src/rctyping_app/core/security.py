@@ -7,10 +7,7 @@ import hmac
 import ipaddress
 import secrets
 import socket
-import threading
-import time
 import uuid
-from collections import defaultdict, deque
 from typing import Optional
 from urllib.parse import urlparse
 
@@ -21,6 +18,7 @@ from rctyping_app.config import settings
 from rctyping_app.core.keystore import KeyStore
 from rctyping_app.db.models import UserModel
 from rctyping_app.db.session import DEFAULT_USER_ID, get_db
+from rctyping_common.rate_limit import RateLimiter as _BaseRateLimiter, extract_client_ip
 
 VISITOR_COOKIE_NAME = "rctyping_visitor"
 
@@ -72,9 +70,11 @@ def validate_registry_url(url: str) -> str:
         raise ValueError(f"No addresses resolved for registry host '{host}'")
 
     for info in infos:
-        addr = info[4][0]
+        raw_addr = info[4][0]
+        if not isinstance(raw_addr, str):
+            continue
         # Strip IPv6 zone ID if present
-        addr = addr.split("%", 1)[0]
+        addr = raw_addr.split("%", 1)[0]
         if not _is_ip_public(addr):
             raise ValueError(f"Registry host '{host}' resolves to a non-public IP address")
 
@@ -187,29 +187,17 @@ def get_current_user_id(
     return visitor_id
 
 
-class RateLimiter:
-    """Simple thread-safe sliding-window rate limiter keyed by client IP."""
-
-    def __init__(self, max_requests: int, window_seconds: int) -> None:
-        self.max_requests = max_requests
-        self.window_seconds = window_seconds
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
-        self._lock = threading.Lock()
+class RateLimiter(_BaseRateLimiter):
+    """Thread-safe sliding-window rate limiter raising HTTP 429 when exceeded."""
 
     def check(self, key: str) -> None:
-        now = time.monotonic()
-        cutoff = now - self.window_seconds
-        with self._lock:
-            q = self._hits[key]
-            while q and q[0] < cutoff:
-                q.popleft()
-            if len(q) >= self.max_requests:
-                raise HTTPException(status_code=429, detail="Too many requests; please slow down")
-            q.append(now)
+        if not self.allow(key):
+            raise HTTPException(status_code=429, detail="Too many requests; please slow down")
 
 
 def client_ip_from_request(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    return extract_client_ip(
+        client_host=request.client.host if request.client else None,
+        x_forwarded_for=request.headers.get("x-forwarded-for"),
+        trust_proxy_headers=settings.trust_proxy_headers,
+    )

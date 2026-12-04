@@ -230,6 +230,13 @@ def test_registry_lifecycle_and_transparency_log():
         re_query = client.get(f"/v1/certificates/{cert_id}")
         assert re_query.json()["is_revoked"] is True
 
+        # Check consistency proof endpoint returns matching to_size and path
+        cons_resp = client.get("/v1/log/proof/consistency?from_size=1")
+        assert cons_resp.status_code == 200
+        assert cons_resp.json()["from_size"] == 1
+        assert cons_resp.json()["to_size"] == 1
+        assert cons_resp.json()["consistency_path"] == []
+
 
 def test_sync_from_db_restores_merkle_root_from_leaf_hashes():
     from rctyping_registry.core.registry_keystore import RegistryKeyStore
