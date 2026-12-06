@@ -197,6 +197,7 @@ def test_rate_limiter_evicts_keys_and_ignores_spoofed_xff(monkeypatch: pytest.Mo
 
 @pytest.mark.asyncio
 async def test_chunked_body_over_limit_returns_413() -> None:
+    from collections.abc import MutableMapping
     from rctyping_common.asgi import MaxBodySizeMiddleware
 
     async def ok_app(scope: Any, receive: Any, send: Any) -> None:
@@ -208,7 +209,7 @@ async def test_chunked_body_over_limit_returns_413() -> None:
         await send({"type": "http.response.body", "body": b"ok", "more_body": False})
 
     wrapped = MaxBodySizeMiddleware(ok_app, max_bytes=10)
-    sent: list[dict[str, Any]] = []
+    sent: list[MutableMapping[str, Any]] = []
     chunks = iter(
         [
             {"type": "http.request", "body": b"123456", "more_body": True},
@@ -219,7 +220,7 @@ async def test_chunked_body_over_limit_returns_413() -> None:
     async def receive() -> dict[str, Any]:
         return next(chunks)
 
-    async def send(msg: dict[str, Any]) -> None:
+    async def send(msg: MutableMapping[str, Any]) -> None:
         sent.append(msg)
 
     await wrapped({"type": "http", "headers": []}, receive, send)
@@ -246,7 +247,7 @@ async def test_public_mode_visitor_certificate_publishes_to_default_registry(
         session_id = str(s_resp.json()["session_id"])
         passage_text = str(s_resp.json()["passage"]["text"])
         t_ms = 0
-        events = []
+        events: list[dict[str, Any]] = []
         for i, ch in enumerate(passage_text):
             events.append({"t_ms": t_ms, "key": ch, "type": "keydown", "is_trusted": True})
             t_ms += 4 if i % 2 == 0 else 16

@@ -75,6 +75,13 @@ def public_key_from_b64url(b64_str: str) -> ed25519.Ed25519PublicKey:
     return public_key_from_raw_bytes(b64url_decode(b64_str))
 
 
+def parse_public_key(key_str: str) -> ed25519.Ed25519PublicKey:
+    """Import an Ed25519 public key from either PEM or base64url raw format."""
+    if key_str.startswith("-----BEGIN"):
+        return public_key_from_pem(key_str)
+    return public_key_from_b64url(key_str)
+
+
 def private_key_to_pem(
     private_key: ed25519.Ed25519PrivateKey,
     passphrase: str | None = None,
@@ -148,11 +155,7 @@ def verify_certificate_envelope(
         if expected_public_key is not None:
             pub = expected_public_key
         else:
-            pub_str = envelope.issuer_public_key
-            if pub_str.startswith("-----BEGIN"):
-                pub = public_key_from_pem(pub_str)
-            else:
-                pub = public_key_from_b64url(pub_str)
+            pub = parse_public_key(envelope.issuer_public_key)
 
         # Check key ID matches
         actual_key_id = calculate_key_id(pub)

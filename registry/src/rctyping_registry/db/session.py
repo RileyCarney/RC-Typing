@@ -1,6 +1,7 @@
 """Registry database session management."""
 
 from pathlib import Path
+from typing import Any
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -30,7 +31,7 @@ def get_registry_engine(db_path: Path | None = None):
         _engine = create_engine(db_url, connect_args={"check_same_thread": False})
 
         @event.listens_for(_engine, "connect")
-        def _set_sqlite_pragmas(dbapi_conn, _connection_record):
+        def _set_sqlite_pragmas(dbapi_conn: Any, _connection_record: Any) -> None:
             cursor = dbapi_conn.cursor()
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA busy_timeout=5000")

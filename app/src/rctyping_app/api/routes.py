@@ -13,7 +13,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from rctyping_app.config import settings
 from rctyping_app.core.keystore import KeyStore
 from rctyping_app.core.security import (
     RateLimiter,
@@ -31,6 +30,7 @@ from rctyping_app.db.models import (
 )
 from rctyping_app.services.certificate_service import CertificateService
 from rctyping_app.services.session_service import SessionService
+from rctyping_common.canonical import utc_iso
 from rctyping_common.certificate import verify_certificate_envelope
 from rctyping_common.corpus import CorpusRepository
 from rctyping_common.models import (
@@ -197,7 +197,7 @@ def get_certificate(
         "envelope": cert.envelope,
         "registry_status": cert.registry_status,
         "receipt": job.receipt if job else None,
-        "created_at": _utc_iso(cert.created_at),
+        "created_at": utc_iso(cert.created_at),
     }
 
 
@@ -442,12 +442,6 @@ def build_thought_markdown(
     )
 
 
-def _utc_iso(dt: datetime.datetime) -> str:
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.timezone.utc)
-    return dt.isoformat()
-
-
 def _serialize_thought(
     thought: ThoughtModel,
     folders_by_id: Dict[str, ThoughtFolderModel],
@@ -455,7 +449,7 @@ def _serialize_thought(
 ) -> Dict[str, Any]:
     content = keystore.decrypt_text(thought.encrypted_content)
     folder_path = resolve_folder_path(thought.folder_id, folders_by_id)
-    created_at_iso = _utc_iso(thought.created_at)
+    created_at_iso = utc_iso(thought.created_at)
     markdown = build_thought_markdown(
         filename=thought.filename,
         content=content,
@@ -511,7 +505,7 @@ def get_thoughts_brain(
                 "name": f.name,
                 "parent_id": f.parent_id,
                 "path": resolve_folder_path(f.id, folders_by_id),
-                "created_at": _utc_iso(f.created_at),
+                "created_at": utc_iso(f.created_at),
             }
             for f in folders
         ],
@@ -548,7 +542,7 @@ def create_thought_folder(
         "name": folder.name,
         "parent_id": folder.parent_id,
         "path": resolve_folder_path(folder.id, folders_by_id),
-        "created_at": _utc_iso(folder.created_at),
+        "created_at": utc_iso(folder.created_at),
     }
 
 
@@ -717,7 +711,7 @@ def export_thoughts_zip(
                 wpm=t.wpm,
                 duration_ms=t.duration_ms,
                 folder_path=folder_path,
-                created_at_iso=_utc_iso(t.created_at),
+                created_at_iso=utc_iso(t.created_at),
             )
             zf.writestr(rel_path, markdown.encode("utf-8"))
 

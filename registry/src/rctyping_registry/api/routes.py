@@ -10,12 +10,11 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from rctyping_common.canonical import canonical_json_dumps, canonical_json_hash
+from rctyping_common.canonical import canonical_json_dumps, canonical_json_hash, utc_iso
 from rctyping_common.certificate import (
     b64url_decode,
     calculate_key_id,
-    public_key_from_b64url,
-    public_key_from_pem,
+    parse_public_key,
     verify_certificate_envelope,
 )
 from rctyping_common.models import (
@@ -43,12 +42,6 @@ _challenge_limiter = RateLimiter(max_requests=20, window_seconds=60)
 _issuer_register_limiter = RateLimiter(max_requests=10, window_seconds=60)
 _publish_limiter = RateLimiter(max_requests=60, window_seconds=60)
 _revoke_limiter = RateLimiter(max_requests=30, window_seconds=60)
-
-
-def _utc_iso(dt: datetime.datetime) -> str:
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.timezone.utc)
-    return dt.isoformat()
 
 
 def _enforce_rate_limit(limiter: RateLimiter, key: str) -> None:
@@ -144,10 +137,7 @@ def register_issuer(
 
     # 2. Parse public key
     try:
-        if req.public_key.startswith("-----BEGIN"):
-            pub = public_key_from_pem(req.public_key)
-        else:
-            pub = public_key_from_b64url(req.public_key)
+        pub = parse_public_key(req.public_key)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid public key format: {e}")
 
@@ -188,7 +178,7 @@ def get_issuer(issuer_id: str, db: Session = Depends(get_registry_db)) -> dict[s
         "issuer_id": issuer.id,
         "status": issuer.status,
         "trust_tier": issuer.trust_tier,
-        "registered_at": _utc_iso(issuer.registered_at),
+        "registered_at": utc_iso(issuer.registered_at),
     }
 
 
@@ -214,7 +204,7 @@ def publish_certificate(
     # 2. Verify HTTP request timestamp and signature
     _verify_request_timestamp(x_timestamp)
     try:
-        pub = public_key_from_b64url(issuer.public_key) if not issuer.public_key.startswith("-----BEGIN") else public_key_from_pem(issuer.public_key)
+        pub = parse_public_key(issuer.public_key)
         body_bytes = canonical_json_dumps(envelope.model_dump())
         body_hash = hashlib.sha256(body_bytes).hexdigest()
         sig_target = f"{x_issuer_id}:{x_timestamp}:{body_hash}".encode("utf-8")
@@ -250,7 +240,7 @@ def publish_certificate(
                 tree_size=log_service.tree.size,
                 inclusion_proof=proof,
                 signed_tree_head=head,
-                registered_at=_utc_iso(existing.received_at),
+                registered_at=utc_iso(existing.received_at),
             )
 
         # 5. Append to transparency log and save certificate record atomically
@@ -316,7 +306,7 @@ def get_certificate_record(
         "revocation_reason": rec.revocation_reason,
         "inclusion_proof": proof.model_dump(),
         "signed_tree_head": head.model_dump() if head else None,
-        "registered_at": _utc_iso(rec.received_at),
+        "registered_at": utc_iso(rec.received_at),
     }
 
 
@@ -325,9 +315,9 @@ def revoke_certificate(
     cert_id: str,
     req: RevocationRequest,
     request: Request,
-    x_issuer_id: str = Header(..., alias="X-Issuer-Id"),
-    x_timestamp: str = Header(..., alias="X-Timestamp"),
-    x_signature: str = Header(..., alias="X-Signature"),
+    x_issuer_id: str = Header(..., alias="X-Issuer-Id", max_length=128),
+    x_timestamp: str = Header(..., alias="X-Timestamp", max_length=64),
+    x_signature: str = Header(..., alias="X-Signature", max_length=256),
     db: Session = Depends(get_registry_db),
 ) -> dict[str, str]:
     _enforce_rate_limit(_revoke_limiter, f"{x_issuer_id}:{_client_key(request)}")
@@ -341,11 +331,7 @@ def revoke_certificate(
     _verify_request_timestamp(x_timestamp)
     try:
         issuer = rec.issuer
-        pub = (
-            public_key_from_b64url(issuer.public_key)
-            if not issuer.public_key.startswith("-----BEGIN")
-            else public_key_from_pem(issuer.public_key)
-        )
+        pub = parse_public_key(issuer.public_key)
         sig_target = f"revoke:{cert_id}:{x_timestamp}:{req.reason}".encode("utf-8")
         sig_bytes = b64url_decode(x_signature)
         pub.verify(sig_bytes, sig_target)

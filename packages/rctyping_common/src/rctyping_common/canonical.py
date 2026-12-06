@@ -6,10 +6,18 @@ and language runtimes for cryptographic signature verification.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import math
 from typing import Any, cast
+
+
+def utc_iso(dt: datetime.datetime) -> str:
+    """Format a datetime as an ISO 8601 UTC string (assuming UTC if naive)."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.isoformat()
 
 
 def _normalize_item(item: Any) -> Any:

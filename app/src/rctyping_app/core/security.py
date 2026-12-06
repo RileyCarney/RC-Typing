@@ -12,7 +12,6 @@ from typing import Optional
 from urllib.parse import urlparse
 
 from fastapi import Depends, HTTPException, Request, Response
-from sqlalchemy.orm import Session
 
 from rctyping_app.config import settings
 from rctyping_app.core.keystore import KeyStore

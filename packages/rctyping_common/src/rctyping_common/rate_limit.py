@@ -18,7 +18,7 @@ class RateLimiter:
         self._lock = threading.Lock()
 
     def _prune_expired(self, cutoff: float) -> None:
-        expired_keys = []
+        expired_keys: list[str] = []
         for k, q in self._hits.items():
             while q and q[0] < cutoff:
                 q.popleft()

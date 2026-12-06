@@ -40,7 +40,9 @@ def evaluate_keystroke_integrity(
         flags.append("untrusted_browser_event")
 
     # 2. Timing bounds and clock skew
-    client_duration = keydown_events[-1].t_ms - keydown_events[0].t_ms
+    first_t = min(e.t_ms for e in keydown_events)
+    last_t = max(e.t_ms for e in keydown_events)
+    client_duration = last_t - first_t
     skew = abs(client_duration - server_duration_ms)
     if skew > max_clock_skew_ms:
         flags.append(f"clock_skew_excessive_{skew}ms")

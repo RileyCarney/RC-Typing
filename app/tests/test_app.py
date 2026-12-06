@@ -1329,6 +1329,28 @@ def test_next_letter_has_solid_black_underline():
         assert "charElements[idx].className = 'char current';" in js
 
 
+def test_anticheat_out_of_order_client_duration_matches_scoring():
+    events = [
+        KeystrokeEvent(t_ms=100, key="a", type="keydown", is_trusted=True),
+        KeystrokeEvent(t_ms=500, key="b", type="keydown", is_trusted=True),
+        KeystrokeEvent(t_ms=50, key="c", type="keydown", is_trusted=True),
+    ]
+    status, flags = evaluate_keystroke_integrity(events, server_duration_ms=450, max_clock_skew_ms=100)
+    assert status == "flagged"
+    assert "non_monotonic_timestamps" in flags
+    assert not any(f.startswith("clock_skew_excessive_") for f in flags)
+
+
+def test_frontend_js_guards_shortcuts_submission_and_settings():
+    with _test_client() as client:
+        js = client.get("/static/app.js").text
+        assert "if (!currentPassage || isSubmitting) return;" in js
+        assert "if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey)" in js
+        assert "if (!res.ok) return;" in js
+        assert "if (!res.ok) throw new Error(await res.text());" in js
+        assert "Failed to save settings" in js
+
+
 
 
 

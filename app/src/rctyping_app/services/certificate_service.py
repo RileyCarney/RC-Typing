@@ -79,7 +79,10 @@ class CertificateService:
             raise ValueError("Session is already being completed")
 
         finished_at = datetime.datetime.now(datetime.timezone.utc)
-        server_duration_ms = int((finished_at - session.started_at.replace(tzinfo=datetime.timezone.utc)).total_seconds() * 1000)
+        server_duration_ms = max(
+            0,
+            int((finished_at - session.started_at.replace(tzinfo=datetime.timezone.utc)).total_seconds() * 1000),
+        )
 
         passage = self.corpus_repo.get_by_id(session.passage_id)
         if not passage:

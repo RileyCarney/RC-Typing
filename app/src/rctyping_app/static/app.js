@@ -5,6 +5,7 @@ let currentPassage = null;
 let keyEvents = [];
 let typedChars = [];
 let isTestActive = false;
+let isSubmitting = false;
 let startTime = null;
 let sessionStartPromise = null;
 let liveInterval = null;
@@ -209,6 +210,7 @@ function handleNewPassageShortcut(e) {
 
 function resetTestState() {
   isTestActive = false;
+  isSubmitting = false;
   startTime = null;
   sessionStartPromise = null;
   keyEvents = [];
@@ -232,14 +234,17 @@ function renderPassageText(text) {
 
 // --- Keystroke Handling ---
 function handleKeyDown(e) {
-  if (!currentPassage) return;
+  if (!currentPassage || isSubmitting) return;
 
   // Shortcut Ctrl + Enter for new passage
   if (handleNewPassageShortcut(e)) {
     return;
   }
 
-  // Ignore navigation or modifier-only keys
+  // Ignore IME composition, browser/OS modifier shortcuts, or modifier-only keys
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) {
+    return;
+  }
   if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) {
     return;
   }
@@ -313,7 +318,8 @@ function handleKeyDown(e) {
 }
 
 function handleKeyUp(e) {
-  if (!isTestActive) return;
+  if (!isTestActive || isSubmitting) return;
+  if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
   if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return;
   const now = performance.now();
   const offsetMs = Math.round(now - startTime);
@@ -345,6 +351,8 @@ function updateLiveStats() {
 
 // --- Finish Test & Submit ---
 async function finishTest() {
+  if (isSubmitting) return;
+  isSubmitting = true;
   updateLiveStats();
   if (liveInterval) clearInterval(liveInterval);
   isTestActive = false;
@@ -353,12 +361,13 @@ async function finishTest() {
 
   try {
     if (sessionStartPromise) await sessionStartPromise;
+    const rawSubjectName = document.getElementById('setting-default-name')?.value?.trim();
     const res = await fetch(`/api/sessions/${currentSession}/finish`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         events: keyEvents,
-        subject_name: document.getElementById('setting-default-name')?.value || 'Anonymous Typist'
+        subject_name: rawSubjectName || 'Anonymous Typist'
       })
     });
 
@@ -371,6 +380,7 @@ async function finishTest() {
     latestCertificate = result.certificate;
     showCertificateModal(result);
   } catch (err) {
+    isSubmitting = false;
     focusHint.innerText = `Error issuing certificate: ${err.message}`;
     console.error(err);
   }
@@ -501,6 +511,7 @@ async function loadStats() {
   const container = document.getElementById('stats-container');
   try {
     const res = await fetch('/api/stats');
+    if (!res.ok) throw new Error(await res.text());
     const data = await res.json();
 
     if (data.total_certificates === 0) {
@@ -546,9 +557,10 @@ async function loadStats() {
 async function loadSettings() {
   try {
     const res = await fetch('/api/settings');
+    if (!res.ok) return;
     const data = await res.json();
-    document.getElementById('setting-auto-publish').checked = data.publish_to_registry;
-    document.getElementById('setting-default-name').value = data.default_cert_name;
+    document.getElementById('setting-auto-publish').checked = Boolean(data.publish_to_registry);
+    document.getElementById('setting-default-name').value = data.default_cert_name || 'Anonymous Typist';
     document.getElementById('setting-registry-url').value = data.registry_url || '';
   } catch (err) {
     console.error('Error loading settings', err);
@@ -575,8 +587,13 @@ function setupSettings() {
         })
       });
       if (res.ok) {
+        statusLbl.style.color = 'var(--correct)';
         statusLbl.innerText = 'Settings saved successfully!';
         setTimeout(() => { statusLbl.innerText = ''; }, 3000);
+      } else {
+        const errText = await res.text();
+        statusLbl.style.color = 'var(--error)';
+        statusLbl.innerText = `Failed to save settings (HTTP ${res.status}): ${errText}`;
       }
     } catch (err) {
       alert('Error saving settings: ' + err.message);
