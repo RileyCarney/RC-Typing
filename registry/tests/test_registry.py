@@ -240,7 +240,7 @@ def test_registry_lifecycle_and_transparency_log():
 
 def test_sync_from_db_restores_merkle_root_from_leaf_hashes():
     from rctyping_registry.core.registry_keystore import RegistryKeyStore
-    from rctyping_registry.db.models import IssuerModel
+    from rctyping_registry.db.models import CertificateRecordModel, IssuerModel
     from rctyping_registry.db.session import get_registry_session, init_registry_db
     from rctyping_registry.services.log_service import LogService
     from rctyping_registry.config import registry_settings
@@ -281,6 +281,19 @@ def test_sync_from_db_restores_merkle_root_from_leaf_hashes():
 
     with get_registry_session() as db:
         db.add(IssuerModel(id=issuer_id, public_key=public_key_to_b64url(pub)))
+        db.flush()
+        now = datetime.datetime.now(datetime.timezone.utc)
+        db.add(
+            CertificateRecordModel(
+                cert_id=payload.cert_id,
+                issuer_id=issuer_id,
+                sha256="00" * 32,
+                envelope=env.model_dump(),
+                leaf_index=0,
+                issued_at=now,
+                received_at=now,
+            )
+        )
         db.flush()
         _, _, _, head = svc1.append_certificate(payload.cert_id, env.model_dump(), db)
 
@@ -394,3 +407,68 @@ def test_admin_tier_auth_and_timestamp_freshness(monkeypatch: pytest.MonkeyPatch
             },
         )
         assert stale_resp.status_code == 401
+
+
+def test_registry_security_guards_and_registration_token(monkeypatch: pytest.MonkeyPatch):
+    from rctyping_registry.config import registry_settings
+
+    monkeypatch.setattr(registry_settings, "registration_token", "reg-secret-token")
+
+    with _test_client() as client:
+        # 1. CSP header present on UI
+        ui_resp = client.get("/")
+        assert ui_resp.status_code == 200
+        assert "content-security-policy" in ui_resp.headers
+
+        # 2. Oversized body (>1 MB) rejected with 413
+        oversized = b'{"x":"' + (b"a" * (1024 * 1024 + 64)) + b'"}'
+        big_resp = client.post(
+            "/v1/certificates",
+            content=oversized,
+            headers={"Content-Type": "application/json"},
+        )
+        assert big_resp.status_code == 413
+
+        # 3. Registration token required when configured
+        priv, pub = generate_keypair()
+        pub_b64 = public_key_to_b64url(pub)
+        chal = client.post("/v1/issuers/challenge").json()["challenge"]
+        sig = b64url_encode(priv.sign(chal.encode("utf-8")))
+        reg_body = {"public_key": pub_b64, "challenge": chal, "signature": sig}
+
+        assert client.post("/v1/issuers", json=reg_body).status_code == 401
+        assert (
+            client.post("/v1/issuers", json=reg_body, headers={"X-Registration-Token": "wrong"}).status_code
+            == 403
+        )
+        ok_reg = client.post(
+            "/v1/issuers",
+            json=reg_body,
+            headers={"X-Registration-Token": "reg-secret-token"},
+        )
+        assert ok_reg.status_code == 200
+        issuer_id = ok_reg.json()["issuer_id"]
+
+        # 4. Extra unknown fields in CertificateEnvelope rejected with 422
+        bad_env_resp = client.post(
+            "/v1/certificates",
+            json={"unexpected_field": "malware"},
+            headers={
+                "X-Issuer-Id": issuer_id,
+                "X-Timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "X-Signature": "sig",
+            },
+        )
+        assert bad_env_resp.status_code == 422
+
+        # 5. Issuer registration rate limit triggers 429
+        for _ in range(12):
+            r = client.post(
+                "/v1/issuers",
+                json=reg_body,
+                headers={"X-Registration-Token": "reg-secret-token"},
+            )
+            if r.status_code == 429:
+                break
+        else:
+            pytest.fail("Expected 429 rate limit on /v1/issuers")

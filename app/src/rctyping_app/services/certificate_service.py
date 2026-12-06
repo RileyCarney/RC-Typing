@@ -142,8 +142,10 @@ class CertificateService:
         envelope = sign_certificate(payload, self.keystore.private_key)
         cert_sha256 = canonical_json_hash(envelope.model_dump())
 
-        # 7. Check publish settings
+        # 7. Check publish settings (never auto-publish flagged certificates in public mode)
         publish_enabled = user_settings.publish_to_registry if user_settings else settings.publish_default
+        if settings.public_mode and integrity != "clean":
+            publish_enabled = False
         registry_status = "pending" if publish_enabled else "local_only"
 
         # 8. Save models

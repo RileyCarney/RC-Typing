@@ -49,8 +49,7 @@ _verify_limiter = RateLimiter(max_requests=60, window_seconds=60)
 
 
 def _enforce_rate_limit(limiter: RateLimiter, request: Request) -> None:
-    if settings.public_mode:
-        limiter.check(client_ip_from_request(request))
+    limiter.check(client_ip_from_request(request))
 
 
 # Request / Response Schemas
@@ -138,10 +137,12 @@ def start_session(
 @router.post("/sessions/{session_id}/start")
 def start_session_typing(
     session_id: str,
+    request: Request,
     user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db),
     corpus_repo: CorpusRepository = Depends(get_corpus_repo),
 ):
+    _enforce_rate_limit(_session_limiter, request)
     service = SessionService(db, corpus_repo)
     session = service.mark_session_started(session_id, user_id)
     if not session:

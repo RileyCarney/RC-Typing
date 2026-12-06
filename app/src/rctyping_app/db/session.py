@@ -1,7 +1,7 @@
 """Database session and initialization."""
 
 from pathlib import Path
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -30,6 +30,15 @@ def get_engine(db_path: Path | None = None):
         target.parent.mkdir(parents=True, exist_ok=True)
         db_url = f"sqlite:///{target.as_posix()}"
         _engine = create_engine(db_url, connect_args={"check_same_thread": False})
+
+        @event.listens_for(_engine, "connect")
+        def _set_sqlite_pragmas(dbapi_conn, _connection_record):
+            cursor = dbapi_conn.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
         _SessionFactory = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
     return _engine
 

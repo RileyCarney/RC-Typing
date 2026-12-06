@@ -16,8 +16,7 @@ from sqlalchemy.orm import Session
 
 from rctyping_app.config import settings
 from rctyping_app.core.keystore import KeyStore
-from rctyping_app.db.models import UserModel
-from rctyping_app.db.session import DEFAULT_USER_ID, get_db
+from rctyping_app.db.session import DEFAULT_USER_ID
 from rctyping_common.rate_limit import RateLimiter as _BaseRateLimiter, extract_client_ip
 
 VISITOR_COOKIE_NAME = "rctyping_visitor"
@@ -145,7 +144,6 @@ def get_keystore_dep() -> KeyStore:
 def get_current_user_id(
     request: Request,
     response: Response,
-    db: Session = Depends(get_db),
     keystore: KeyStore = Depends(get_keystore_dep),
 ) -> str:
     """Return current user ID.
@@ -178,11 +176,6 @@ def get_current_user_id(
             secure=is_https,
             max_age=60 * 60 * 24 * 30,
         )
-
-    existing = db.query(UserModel).filter(UserModel.id == visitor_id).first()
-    if not existing:
-        db.add(UserModel(id=visitor_id, display_name="Anonymous Typist"))
-        db.commit()
 
     return visitor_id
 

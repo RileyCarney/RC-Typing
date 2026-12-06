@@ -172,7 +172,10 @@ class PublishWorker:
             "challenge": challenge_token,
             "signature": sig_b64,
         }
-        reg_resp = await client.post(f"{normalized_url}/v1/issuers", json=reg_body)
+        reg_headers: dict[str, str] = {}
+        if settings.registry_registration_token:
+            reg_headers["X-Registration-Token"] = settings.registry_registration_token
+        reg_resp = await client.post(f"{normalized_url}/v1/issuers", json=reg_body, headers=reg_headers)
         reg_resp.raise_for_status()
         self._registered_registries.add(normalized_url)
 

@@ -245,12 +245,14 @@ async def test_public_mode_visitor_certificate_publishes_to_default_registry(
         assert s_resp.status_code == 200
         session_id = str(s_resp.json()["session_id"])
         passage_text = str(s_resp.json()["passage"]["text"])
-        events = [
-            {"t_ms": i * 80, "key": ch, "type": "keydown", "is_trusted": True}
-            for i, ch in enumerate(passage_text[:15])
-        ]
+        t_ms = 0
+        events = []
+        for i, ch in enumerate(passage_text):
+            events.append({"t_ms": t_ms, "key": ch, "type": "keydown", "is_trusted": True})
+            t_ms += 4 if i % 2 == 0 else 16
         f_resp = client.post(f"/api/sessions/{session_id}/finish", json={"events": events})
         assert f_resp.status_code == 200
+        assert f_resp.json()["certificate"]["payload"]["integrity"] == "clean"
         cert_id = str(f_resp.json()["certificate"]["payload"]["cert_id"])
         assert f_resp.json()["registry_status"] == "pending"
 
@@ -271,3 +273,13 @@ async def test_public_mode_visitor_certificate_publishes_to_default_registry(
             job = db.query(PublishJobModel).filter(PublishJobModel.cert_id == cert_id).first()
             assert cert is not None and cert.registry_status == "published"
             assert job is not None and job.state == "completed"
+
+        # Flagged visitor certificate in public mode must stay local_only
+        s2_resp = client.post("/api/sessions", json={"category": "prose"})
+        assert s2_resp.status_code == 200
+        s2_id = str(s2_resp.json()["session_id"])
+        flagged_events = [{"t_ms": 0, "key": "a", "type": "keydown", "is_trusted": False}]
+        f2_resp = client.post(f"/api/sessions/{s2_id}/finish", json={"events": flagged_events})
+        assert f2_resp.status_code == 200
+        assert f2_resp.json()["certificate"]["payload"]["integrity"] == "flagged"
+        assert f2_resp.json()["registry_status"] == "local_only"

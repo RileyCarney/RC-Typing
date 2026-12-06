@@ -95,7 +95,7 @@ class LogService:
 
                 return leaf_idx, tree_size, inclusion_proof, signed_head
             except Exception:
-                del self.tree.leaf_hashes[prev_len:]
+                self.tree.truncate(prev_len)
                 if commit:
                     db.rollback()
                 raise

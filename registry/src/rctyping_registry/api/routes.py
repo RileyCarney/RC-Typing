@@ -40,7 +40,15 @@ router = APIRouter()
 
 
 _challenge_limiter = RateLimiter(max_requests=20, window_seconds=60)
+_issuer_register_limiter = RateLimiter(max_requests=10, window_seconds=60)
 _publish_limiter = RateLimiter(max_requests=60, window_seconds=60)
+_revoke_limiter = RateLimiter(max_requests=30, window_seconds=60)
+
+
+def _utc_iso(dt: datetime.datetime) -> str:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.isoformat()
 
 
 def _enforce_rate_limit(limiter: RateLimiter, key: str) -> None:
@@ -96,8 +104,7 @@ class RevocationRequest(BaseModel):
 @router.post("/issuers/challenge")
 def request_challenge(request: Request, db: Session = Depends(get_registry_db)) -> dict[str, str]:
     """Generate a challenge for proof-of-possession during issuer registration."""
-    if registry_settings.public_mode:
-        _enforce_rate_limit(_challenge_limiter, _client_key(request))
+    _enforce_rate_limit(_challenge_limiter, _client_key(request))
     now = datetime.datetime.now(datetime.timezone.utc)
     db.query(RegistrationChallengeModel).filter(RegistrationChallengeModel.expires_at < now).delete()
     active_count = db.query(RegistrationChallengeModel).count()
@@ -112,8 +119,19 @@ def request_challenge(request: Request, db: Session = Depends(get_registry_db)) 
 
 
 @router.post("/issuers")
-def register_issuer(req: IssuerRegistrationRequest, db: Session = Depends(get_registry_db)) -> dict[str, str]:
+def register_issuer(
+    req: IssuerRegistrationRequest,
+    request: Request,
+    x_registration_token: str | None = Header(None, alias="X-Registration-Token", max_length=256),
+    db: Session = Depends(get_registry_db),
+) -> dict[str, str]:
     """Register an issuer's public key by verifying proof of possession of the private key."""
+    _enforce_rate_limit(_issuer_register_limiter, _client_key(request))
+    if registry_settings.registration_token:
+        if not x_registration_token:
+            raise HTTPException(status_code=401, detail="Registration token required")
+        if not secrets.compare_digest(x_registration_token, registry_settings.registration_token):
+            raise HTTPException(status_code=403, detail="Invalid registration token")
     # 1. Verify challenge exists and not expired
     now = datetime.datetime.now(datetime.timezone.utc)
     chal_record = (
@@ -170,7 +188,7 @@ def get_issuer(issuer_id: str, db: Session = Depends(get_registry_db)) -> dict[s
         "issuer_id": issuer.id,
         "status": issuer.status,
         "trust_tier": issuer.trust_tier,
-        "registered_at": issuer.registered_at.isoformat(),
+        "registered_at": _utc_iso(issuer.registered_at),
     }
 
 
@@ -185,8 +203,7 @@ def publish_certificate(
     log_service: LogService = Depends(get_log_service),
 ) -> RegistryReceipt:
     """Publish a signed certificate to the transparency log."""
-    if registry_settings.public_mode:
-        _enforce_rate_limit(_publish_limiter, f"{x_issuer_id}:{_client_key(request)}")
+    _enforce_rate_limit(_publish_limiter, f"{x_issuer_id}:{_client_key(request)}")
     # 1. Lookup issuer
     issuer = db.query(IssuerModel).filter(IssuerModel.id == x_issuer_id).first()
     if not issuer:
@@ -233,7 +250,7 @@ def publish_certificate(
                 tree_size=log_service.tree.size,
                 inclusion_proof=proof,
                 signed_tree_head=head,
-                registered_at=existing.received_at.isoformat(),
+                registered_at=_utc_iso(existing.received_at),
             )
 
         # 5. Append to transparency log and save certificate record atomically
@@ -260,7 +277,7 @@ def publish_certificate(
             db.commit()
         except Exception:
             db.rollback()
-            del log_service.tree.leaf_hashes[prev_len:]
+            log_service.tree.truncate(prev_len)
             raise
 
     return RegistryReceipt(
@@ -299,7 +316,7 @@ def get_certificate_record(
         "revocation_reason": rec.revocation_reason,
         "inclusion_proof": proof.model_dump(),
         "signed_tree_head": head.model_dump() if head else None,
-        "registered_at": rec.received_at.isoformat(),
+        "registered_at": _utc_iso(rec.received_at),
     }
 
 
@@ -307,11 +324,13 @@ def get_certificate_record(
 def revoke_certificate(
     cert_id: str,
     req: RevocationRequest,
+    request: Request,
     x_issuer_id: str = Header(..., alias="X-Issuer-Id"),
     x_timestamp: str = Header(..., alias="X-Timestamp"),
     x_signature: str = Header(..., alias="X-Signature"),
     db: Session = Depends(get_registry_db),
 ) -> dict[str, str]:
+    _enforce_rate_limit(_revoke_limiter, f"{x_issuer_id}:{_client_key(request)}")
     rec = db.query(CertificateRecordModel).filter(CertificateRecordModel.cert_id == cert_id).first()
     if not rec:
         raise HTTPException(status_code=404, detail="Certificate not found")

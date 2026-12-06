@@ -8,7 +8,7 @@ import uuid
 from typing import Optional
 from sqlalchemy.orm import Session
 
-from rctyping_app.db.models import SessionModel
+from rctyping_app.db.models import SessionModel, UserModel
 from rctyping_common.corpus import CorpusRepository, Passage
 
 
@@ -27,6 +27,18 @@ class SessionService:
         passage = self.corpus_repo.get_random_passage(category, language)
         if not passage:
             raise ValueError(f"No passage found for category '{category}', language '{language}'")
+
+        # Ensure visitor user row exists only when starting a session, and prune stale abandoned sessions
+        if not self.db.query(UserModel).filter(UserModel.id == user_id).first():
+            self.db.add(UserModel(id=user_id, display_name="Anonymous Typist"))
+            self.db.flush()
+
+        stale_cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=24)
+        (
+            self.db.query(SessionModel)
+            .filter(SessionModel.status == "in_progress", SessionModel.started_at < stale_cutoff)
+            .delete()
+        )
 
         nonce = secrets.token_hex(16)
         session_id = str(uuid.uuid4())

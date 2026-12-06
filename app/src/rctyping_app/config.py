@@ -20,6 +20,7 @@ class AppSettings(BaseSettings):
     trust_proxy_headers: bool = False
     owner_token: Optional[str] = None
     registry_url: Optional[str] = "http://localhost:8001"
+    registry_registration_token: Optional[str] = None
     allowed_registry_hosts: list[str] = []
     publish_default: bool = True
     corpus_dir: Path = Path(__file__).resolve().parent.parent.parent.parent / "corpus" / "data"

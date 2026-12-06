@@ -46,6 +46,12 @@ class MerkleTree:
             self.leaf_hashes = [leaf_hash(l) for l in leaves]
         else:
             self.leaf_hashes = []
+        self._node_cache: dict[tuple[int, int], bytes] = {}
+
+    def truncate(self, size: int) -> None:
+        """Truncate tree back to `size` leaves and drop invalidated cached subtrees."""
+        del self.leaf_hashes[size:]
+        self._node_cache = {k: v for k, v in self._node_cache.items() if k[1] <= size}
 
     def append(self, data: bytes) -> int:
         """Append raw data leaf to tree, returns index of new leaf."""
@@ -72,10 +78,15 @@ class MerkleTree:
             return hashlib.sha256(b"").digest()
         if n == 1:
             return self.leaf_hashes[start]
+        cached = self._node_cache.get((start, end))
+        if cached is not None:
+            return cached
         k = _largest_power_of_two_less_than(n)
         left = self._sub_root(start, start + k)
         right = self._sub_root(start + k, end)
-        return node_hash(left, right)
+        res = node_hash(left, right)
+        self._node_cache[(start, end)] = res
+        return res
 
     def get_inclusion_proof(self, m: int) -> List[str]:
         """Generate audit path for leaf at index m (0 <= m < size).
